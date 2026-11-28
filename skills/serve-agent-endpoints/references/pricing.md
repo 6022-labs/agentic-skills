@@ -108,25 +108,28 @@ A `"0"` price still makes the caller **sign** an authorization — it is simply 
 settled on-chain. The signature is what establishes *which wallet* is calling,
 which is the only reason address-scoped free access can exist at all.
 
-So a free agent and an unpriced agent are different things:
+The gate is always on: an agent with no rules still answers `402`, with an
+empty `accepts[]`, so nobody gets in. A free agent is a rule with a `"0"` price:
 
-| | Unpriced (no rules) | Zero-price rule |
+| | No rules | A `"0"` price open to `".*"` |
 |---|---|---|
-| caller sees | a direct answer | `402`, then answers after signing |
-| callee learns | nothing about the caller | the caller's verified wallet address |
+| caller sees | `402` with empty `accepts[]`, and no way in | `402`, then answers after signing |
+| callee learns | nothing | the caller's verified wallet address |
 | `paymentMethods` in `/.well-known/6022` | omitted | `["x402"]` |
 
-If you want to know who is calling without charging them, that is a zero-price
-rule. If you want no friction at all, define no rules.
+If you want anyone to call for free while knowing who they are, add a `"0"`
+price open to `".*"`.
 
 ## What a caller experiences
 
 1. Calls `/a2a` or `/responses` with no payment → `402` plus a `PAYMENT-REQUIRED`
-   header listing the matching rules as `accepts[]` options.
+   header listing every public (`".*"`) price that can settle as `accepts[]`
+   options. The gate doesn't know the caller yet, so private prices are never
+   listed.
 2. Signs one option with its wallet and retries with `PAYMENT-SIGNATURE`.
-3. The gate recovers the payer, checks it against the matched rule's patterns,
-   verifies with the facilitator, runs the turn, and settles **after** the
-   response is delivered.
+3. The gate recovers the payer, checks it against the prices' patterns and the
+   exact amount signed, verifies with the facilitator, runs the turn, and settles
+   **before** the response leaves. If settlement fails, the answer is withheld.
 
 That ordering is why a failed turn must return a non-2xx status: settlement is
 tied to success, so a `200` wrapping an error would charge for nothing. If you
@@ -153,7 +156,9 @@ python ../../call-agent-a2a/scripts/a2a_call.py --target https://agent.example.c
        --message "hi" --private-key-env AGENT_PRIVATE_KEY
 ```
 
-A `402` whose `accepts[]` is empty means no rule matched the caller — usually
-`addressPatterns` narrower than intended. A `402` that repeats after a correctly
+A `402` whose `accepts[]` is empty means the agent has no public price that can
+settle: every price is private (no `".*"` pattern), or the paid ones are on a
+network with no facilitator. It says nothing about the caller, which the gate
+doesn't know before a signature. A `402` that repeats after a correctly
 signed retry is almost always a proxy stripping the payment headers; see
 `call-agent-a2a/references/x402-payer.md`.
