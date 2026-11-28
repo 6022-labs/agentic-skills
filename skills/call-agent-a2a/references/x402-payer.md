@@ -107,8 +107,8 @@ a full `uint256` here (the 32 random bytes read as a big-endian integer), not a
 ```jsonc
 {
   "x402Version": 2,
-  "scheme": "exact",
-  "network": "eip155:80002",
+  "resource": { "url": "…" },           // copied from the 402, when present
+  "accepted": { … },                    // the accepts[] entry you signed, verbatim
   "payload": {
     "signature": "0x…",                 // 65 bytes, r||s||v
     "authorization": { … }              // eip3009 — OR —
@@ -117,6 +117,11 @@ a full `uint256` here (the 32 random bytes read as a big-endian integer), not a
 }
 ```
 
+`accepted` must be the option exactly as the callee sent it, `extra` included:
+the callee refuses a payload without it, and standard x402 v2 sellers match the
+payment by comparing it to their offer. There is no top-level `scheme` or
+`network`.
+
 Base64 (standard alphabet) the JSON and send it as `PAYMENT-SIGNATURE`. The
 callee accepts `v` as either `0/1` or `27/28`, so both go-ethereum and
 eth-account output work unchanged.
@@ -124,7 +129,7 @@ eth-account output work unchanged.
 ## What the callee does with it
 
 1. Decodes the header and rejects anything that is not x402 v2.
-2. Matches the payload against its own rules by network and `payTo`. Candidates
+2. Matches the payload against its own rules by `accepted.network` and `payTo`. Candidates
    can share those but differ in asset — and asset determines the EIP-712 domain
    — so it recovers the signer **once per candidate** rather than guessing.
 3. Recovers the payer and checks it equals the authorization's `from`.
