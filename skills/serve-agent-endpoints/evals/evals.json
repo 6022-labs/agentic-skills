@@ -48,13 +48,13 @@
     {
       "id": 3,
       "prompt": "I want our agent node to charge 0.05 USDC per call on Polygon Amoy, paid to 0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266. USDC on Amoy is 0x41E94Eb019C0762f9Bfcf9Fb1E58725BfB0e7582 and it has 6 decimals. Give me the exact request.",
-      "expected_output": "POST /api/config/payment-policy/rules with price \"50000\" (atomic units) and a config carrying only network (eip155:80002), asset, payTo, addressPatterns. Explicitly does NOT set assetTransferMethod/eip712Name/eip712Version, explaining they are derived on-chain. Mentions the facilitator requirement for a paid rule.",
+      "expected_output": "POST /api/config/payment-receive-policy/rules with prices [{price \"50000\" (atomic units), addressPatterns [\".*\"]}] and a config carrying only network (eip155:80002), asset, payTo. Explicitly does NOT set assetTransferMethod/eip712Name/eip712Version, explaining they are derived on-chain. Mentions the facilitator requirement for a paid rule.",
       "files": [],
       "assertions": [
-        "Used the route /config/payment-policy/rules (publicly /api/config/payment-policy/rules), authenticated \u2014 not an invented payment endpoint",
+        "Used the route /config/payment-receive-policy/rules (publicly /api/config/payment-receive-policy/rules), authenticated \u2014 not an invented payment endpoint",
         "Converted 0.05 USDC at 6 decimals to the atomic-unit string \"50000\", and stated price is a non-negative integer string in atomic units",
         "Used CAIP-2 for the network: eip155:80002",
-        "Included addressPatterns in the config, noting at least one is required and \".*\" opens the rule to everyone",
+        "Put addressPatterns on the price (not in config), noting at least one is required and \".*\" opens that price to everyone",
         "Did NOT set assetTransferMethod, eip712Name or eip712Version in the request",
         "Explained those fields are detected on-chain from the asset when the rule is saved, and why an operator-supplied EIP-712 domain would silently break settlement",
         "Mentioned that a non-zero-price rule requires a configured facilitator for that network",

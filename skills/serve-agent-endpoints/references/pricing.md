@@ -18,8 +18,8 @@ on-chain when the rule is saved, precisely because a guessed EIP-712 domain
 produces a digest that recovers to a stranger's address — callers would sign
 correctly and be rejected forever, with no error that points at the cause.
 
-Send `network`, `asset`, `payTo`, and `addressPatterns`. The runtime fills in the
-rest and returns the sanitized config. If you feel the urge to type
+Send `network`, `asset` and `payTo` in `config`, and the prices beside it. The
+runtime fills in the rest and returns the sanitized config. If you feel the urge to type
 `"assetTransferMethod": "eip3009"`, that is the skill missing a step, not you
 needing to help.
 
@@ -30,11 +30,11 @@ no session, no HTTP:
 
 | Tool | Does |
 |------|------|
-| `get_payment_policy` | read your current policy |
-| `list_payment_rules` | list your rules in evaluation order |
-| `create_payment_rule` | add a rule |
-| `update_payment_rule` | change one |
-| `delete_payment_rule` / `delete_payment_policy` | remove one, or all of it |
+| `get_payment_receive_policy` | read your current policy |
+| `list_payment_receive_rules` | list your rules, one per token |
+| `create_payment_receive_rule` | add a rule |
+| `update_payment_receive_rule` | change one |
+| `delete_payment_receive_rule` / `delete_payment_receive_policy` | remove one, or all of it |
 | `get_payment_facilitators` | see which networks can actually settle |
 
 The rule shape below is the same either way — the tools take the same fields.
@@ -44,12 +44,12 @@ sit under the gateway's public prefix (`/api` by default) and are
 **authenticated** — they are not part of the public discovery surface:
 
 ```
-GET    /config/payment-policy              # the policy head
-DELETE /config/payment-policy              # remove the policy and its rules
-GET    /config/payment-policy/rules        # list rules, in evaluation order
-POST   /config/payment-policy/rules        # add a rule
-PUT    /config/payment-policy/rules/{id}   # update a rule
-DELETE /config/payment-policy/rules/{id}   # remove a rule
+GET    /config/payment-receive-policy              # the policy head
+DELETE /config/payment-receive-policy              # remove the policy and its rules
+GET    /config/payment-receive-policy/rules        # list rules, one per token
+POST   /config/payment-receive-policy/rules        # add a rule
+PUT    /config/payment-receive-policy/rules/{id}   # update a rule
+DELETE /config/payment-receive-policy/rules/{id}   # remove a rule
 ```
 
 A `409` on the policy before the agent is minted is expected, not a fault: the
@@ -59,16 +59,15 @@ Until then the gate runs ruleless and x402 still advertises a 402.
 ## A rule
 
 ```jsonc
-POST /api/config/payment-policy/rules
+POST /api/config/payment-receive-policy/rules
 {
   "name": "standard turn",
-  "price": "10000",
   "method": "x402",
+  "prices": [{ "price": "10000", "addressPatterns": [".*"] }],
   "config": {
     "network": "eip155:80002",
     "asset": "0x41E94Eb019C0762f9Bfcf9Fb1E58725BfB0e7582",
-    "payTo": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
-    "addressPatterns": [".*"]
+    "payTo": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"
   }
 }
 ```
@@ -76,12 +75,12 @@ POST /api/config/payment-policy/rules
 | Field | Rule |
 |-------|------|
 | `name` | 1–64 characters |
-| `price` | a **non-negative integer string in the asset's atomic units** — `"10000"` of a 6-decimal USDC is 0.01 USDC. Not a decimal, not a float |
+| `prices[].price` | a **non-negative integer string in the asset's atomic units** — `"10000"` of a 6-decimal USDC is 0.01 USDC. Not a decimal, not a float. Each amount appears once per rule |
+| `prices[].addressPatterns` | at least one regex, matched against the caller's **lowercase 0x address**. `".*"` opens that price to everyone |
 | `method` | defaults to `x402`, the only method the runtime defines today |
 | `config.network` | CAIP-2 (`eip155:<chainId>`). The node must have an RPC for that chain — it needs one to inspect the asset |
-| `config.asset` | the ERC-20 to be paid in. Must be a real ERC-20 the node can read |
+| `config.asset` | the ERC-20 to be paid in. Must be a real ERC-20 the node can read. One rule per token: a second rule for the same asset is refused |
 | `config.payTo` | who receives the funds. Usually the agent's own wallet, but a treasury address is equally valid |
-| `config.addressPatterns` | at least one regex, matched against the caller's **lowercase 0x address**. `".*"` opens the rule to everyone |
 
 A rule with a non-zero price also requires a configured **facilitator** for its
 network — the facilitator is what actually settles, so a paid rule without one
@@ -105,7 +104,7 @@ before suspecting the patterns.
 
 ## Zero price means "identify yourself", not "no payment"
 
-A `"0"` rule still makes the caller **sign** an authorization — it is simply never
+A `"0"` price still makes the caller **sign** an authorization — it is simply never
 settled on-chain. The signature is what establishes *which wallet* is calling,
 which is the only reason address-scoped free access can exist at all.
 
@@ -134,7 +133,7 @@ tied to success, so a `200` wrapping an error would charge for nothing. If you
 are implementing the endpoints yourself, see this skill.
 
 There is also a free-access shortcut ahead of x402 in the chain: a caller
-presenting a valid JWT whose address matches a zero-price rule is let through
+presenting a valid JWT whose address matches a `"0"` price is let through
 without the 402 round-trip. It changes the handshake, not who is entitled.
 
 ## Verify from the outside

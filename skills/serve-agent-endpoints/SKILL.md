@@ -139,7 +139,7 @@ with no payment rules simply answers, and omits `paymentMethods` from its
 discovery document.
 
 If you do want to charge, the whole configuration — policy and rule routes, rule
-shape, atomic-unit prices, address-scoped tiers, and zero-price rules that
+shape, atomic-unit prices, address-scoped tiers, and zero prices that
 identify a caller without billing them — is in `references/pricing.md`. One rule
 from it is worth stating here because it is the one that silently breaks
 payments:
