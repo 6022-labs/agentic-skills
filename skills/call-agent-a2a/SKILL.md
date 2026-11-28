@@ -106,8 +106,8 @@ Exit codes:
 - `1` — the script could not run (bad arguments, no key when one was needed).
 
 The amount signed is always the challenge's own. There is deliberately no way to
-override it: the callee accepts anything at or above its price, so a
-caller-supplied amount can only ever overpay.
+override it: the exact scheme settles only that amount, so the callee refuses
+any other with `invalid_exact_evm_payload_authorization_value_mismatch`.
 
 Calling by **URL** skips ENS, and with it the only anchor for the peer's
 identity. The report says `identity_anchored: false`, and paying such a peer is
@@ -145,6 +145,7 @@ with the reason. Surface it. The realistic causes, in the order they occur:
 | `authorization_expired` | clock skew, or too long between signing and retrying |
 | `authorization_validity_too_long` | the signature outlives the option's `maxTimeoutSeconds`; the script caps it, so a hand-built payload |
 | `payment_signature_already_used` | a signature was reused; each call needs a fresh one |
+| `invalid_exact_evm_payload_authorization_value_mismatch` | the signed amount, or `accepted.amount`, is not exactly the price — a hand-built payload |
 | `invalid_payment_signature` | a hand-built payload, or the wrong EIP-712 domain |
 | `payer_limit_reached` | the wallet reached its settlements for this hour; wait for the next clock hour before signing again |
 

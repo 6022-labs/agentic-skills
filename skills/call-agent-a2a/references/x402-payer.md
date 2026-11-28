@@ -148,7 +148,7 @@ This is the only path the orchestrator currently exercises: its
 `signFreeCallHeader` calls the signer with amount `"0"`. Paying a non-zero price
 uses the identical signer with the option's `amount`, which is what
 `scripts/a2a_call.py` signs — always, with no override, since the callee settles
-anything at or above its price and an inflated amount would simply overpay.
+only an amount equal to its price and refuses any other.
 
 ## Refusal reasons
 
@@ -158,6 +158,7 @@ The callee re-issues a 402 whose `error` names the cause:
 |---------|---------|
 | `malformed_payment_signature` | the header is not base64 JSON, or not x402 v2 |
 | `no_matching_payment_requirements` | signed for a network/`payTo` the callee does not offer |
+| `invalid_exact_evm_payload_authorization_value_mismatch` | the signed value, or `accepted.amount`, is not exactly a price you are entitled to |
 | `invalid_payment_signature` | the digest did not recover to `from` — usually a wrong EIP-712 domain |
 | `authorization_expired` | `validBefore` has passed; clock skew or too slow a retry |
 | `authorization_validity_too_long` | `validBefore` (or Permit2 `deadline`) is further out than the option's `maxTimeoutSeconds` |

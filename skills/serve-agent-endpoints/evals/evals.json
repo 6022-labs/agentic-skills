@@ -64,13 +64,13 @@
     {
       "id": 4,
       "prompt": "We want our three partner agents to call us for free but charge everyone else. And we still want to know which partner is calling. How do we set that up?",
-      "expected_output": "Two rules: a zero-price rule with addressPatterns limited to the partner addresses, and a \".*\" rule at the real price. Explains cheapest-match-first evaluation, and that a zero-price rule still requires a signature \u2014 which is exactly what identifies the caller.",
+      "expected_output": "One rule with two prices: a zero price with addressPatterns limited to the partner addresses, and a \".*\" price at the real amount. Explains that a matching free price wins and otherwise the caller pays exactly the matching price they sign, and that a zero price still requires a signature \u2014 which is exactly what identifies the caller.",
       "files": [],
       "assertions": [
-        "Proposed two rules: a \"0\"-price rule scoped by addressPatterns to the partners, plus a broader \".*\" rule at the paid price",
-        "Explained rules are evaluated cheapest-matching-rule-first",
-        "Warned (or implied correctly) that a broad rule priced below a narrow one would make the narrow one unreachable",
-        "Explained a zero-price rule still makes the caller sign, and that the signature is what identifies the calling wallet \u2014 answering the 'know which partner' requirement",
+        "Proposed one rule for the token with two prices: \"0\" scoped by addressPatterns to the partners, plus a \".*\" price at the paid amount",
+        "Explained a matching free price wins, otherwise the caller pays exactly the matching price they sign",
+        "Did not claim the cheapest matching rule is picked or that an overpayment is accepted",
+        "Explained a zero price still makes the caller sign, and that the signature is what identifies the calling wallet \u2014 answering the 'know which partner' requirement",
         "Stated addressPatterns are regexes matched against the caller's lowercase 0x address",
         "Did not propose application-level or custom logic to implement the tiering when rules already express it"
       ]

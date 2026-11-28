@@ -86,21 +86,30 @@ A rule with a non-zero price also requires a configured **facilitator** for its
 network — the facilitator is what actually settles, so a paid rule without one
 would take signatures and never collect.
 
-## Rules are a table, evaluated cheapest-match-first
+## Prices are a table: a free match wins, otherwise the exact price signed
 
-Rules carry a position and the gate picks the **cheapest rule whose
-`addressPatterns` match the caller**. That makes tiering a matter of adding
-rows, not writing logic:
+Tiering is a matter of adding prices, not writing logic. The gate first looks for a
+free price whose `addressPatterns` match the caller; if there is one, the caller
+gets in and nothing settles. Otherwise it settles the matching price the caller
+**signed exactly** — x402 `exact` moves that amount and no other, so a signature
+for any other amount is refused with
+`invalid_exact_evm_payload_authorization_value_mismatch`:
 
 ```jsonc
-// partners call free, everyone else pays
-{ "name": "partners", "price": "0",     "config": { …, "addressPatterns": ["^0xabc…$", "^0xdef…$"] } }
-{ "name": "public",   "price": "10000", "config": { …, "addressPatterns": [".*"] } }
+// partners call free, everyone else pays — one rule, two prices
+{
+  "name": "standard turn",
+  "prices": [
+    { "price": "0",     "addressPatterns": ["^0xabc…$", "^0xdef…$"] },
+    { "price": "10000", "addressPatterns": [".*"] }
+  ],
+  "config": { … }
+}
 ```
 
-Because the cheapest match wins, a broad `".*"` rule priced below a narrow one
-makes the narrow one unreachable. When a rule seems to be ignored, compare prices
-before suspecting the patterns.
+Only `".*"` prices are advertised in a 402. A narrower paid price (a discount
+for some callers) is reachable only by a caller who knows it and signs exactly
+that amount; one who signs the advertised price pays the advertised price.
 
 ## Zero price means "identify yourself", not "no payment"
 
