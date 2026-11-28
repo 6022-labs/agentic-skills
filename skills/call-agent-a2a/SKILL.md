@@ -130,8 +130,9 @@ target rather than shared.
 ## When a payment keeps failing, stop
 
 If a retry with a correctly-signed payment still returns `402`, **do not loop**.
-Signing the same authorization against the same challenge produces byte-identical
-output and fails identically; retrying only burns time and hides the cause.
+Signing again against the same challenge only changes the nonce and expiry: the
+terms are the same, so it is refused the same way. Retrying only burns time and
+hides the cause.
 
 The script refuses to retry an identical challenge/signature pair and exits `2`
 with the reason. Surface it. The realistic causes, in the order they occur:
