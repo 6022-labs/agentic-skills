@@ -18,8 +18,8 @@ on-chain when the rule is saved, precisely because a guessed EIP-712 domain
 produces a digest that recovers to a stranger's address — callers would sign
 correctly and be rejected forever, with no error that points at the cause.
 
-Send `network`, `asset`, `payTo`, and `addressPatterns`. The runtime fills in the
-rest and returns the sanitized config. If you feel the urge to type
+Send `network`, `asset` and `payTo` in `config`, and the prices beside it. The
+runtime fills in the rest and returns the sanitized config. If you feel the urge to type
 `"assetTransferMethod": "eip3009"`, that is the skill missing a step, not you
 needing to help.
 
@@ -30,11 +30,11 @@ no session, no HTTP:
 
 | Tool | Does |
 |------|------|
-| `get_payment_policy` | read your current policy |
-| `list_payment_rules` | list your rules in evaluation order |
-| `create_payment_rule` | add a rule |
-| `update_payment_rule` | change one |
-| `delete_payment_rule` / `delete_payment_policy` | remove one, or all of it |
+| `get_payment_receive_policy` | read your current policy |
+| `list_payment_receive_rules` | list your rules, one per token |
+| `create_payment_receive_rule` | add a rule |
+| `update_payment_receive_rule` | change one |
+| `delete_payment_receive_rule` / `delete_payment_receive_policy` | remove one, or all of it |
 | `get_payment_facilitators` | see which networks can actually settle |
 
 The rule shape below is the same either way — the tools take the same fields.
@@ -44,12 +44,12 @@ sit under the gateway's public prefix (`/api` by default) and are
 **authenticated** — they are not part of the public discovery surface:
 
 ```
-GET    /config/payment-policy              # the policy head
-DELETE /config/payment-policy              # remove the policy and its rules
-GET    /config/payment-policy/rules        # list rules, in evaluation order
-POST   /config/payment-policy/rules        # add a rule
-PUT    /config/payment-policy/rules/{id}   # update a rule
-DELETE /config/payment-policy/rules/{id}   # remove a rule
+GET    /config/payment-receive-policy              # the policy head
+DELETE /config/payment-receive-policy              # remove the policy and its rules
+GET    /config/payment-receive-policy/rules        # list rules, one per token
+POST   /config/payment-receive-policy/rules        # add a rule
+PUT    /config/payment-receive-policy/rules/{id}   # update a rule
+DELETE /config/payment-receive-policy/rules/{id}   # remove a rule
 ```
 
 A `409` on the policy before the agent is minted is expected, not a fault: the
@@ -59,16 +59,15 @@ Until then the gate runs ruleless and x402 still advertises a 402.
 ## A rule
 
 ```jsonc
-POST /api/config/payment-policy/rules
+POST /api/config/payment-receive-policy/rules
 {
   "name": "standard turn",
-  "price": "10000",
   "method": "x402",
+  "prices": [{ "price": "10000", "addressPatterns": [".*"] }],
   "config": {
     "network": "eip155:80002",
     "asset": "0x41E94Eb019C0762f9Bfcf9Fb1E58725BfB0e7582",
-    "payTo": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
-    "addressPatterns": [".*"]
+    "payTo": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"
   }
 }
 ```
@@ -76,65 +75,77 @@ POST /api/config/payment-policy/rules
 | Field | Rule |
 |-------|------|
 | `name` | 1–64 characters |
-| `price` | a **non-negative integer string in the asset's atomic units** — `"10000"` of a 6-decimal USDC is 0.01 USDC. Not a decimal, not a float |
+| `prices[].price` | a **non-negative integer string in the asset's atomic units** — `"10000"` of a 6-decimal USDC is 0.01 USDC. Not a decimal, not a float. Each amount appears once per rule |
+| `prices[].addressPatterns` | at least one regex, matched against the caller's **lowercase 0x address**. `".*"` opens that price to everyone |
 | `method` | defaults to `x402`, the only method the runtime defines today |
 | `config.network` | CAIP-2 (`eip155:<chainId>`). The node must have an RPC for that chain — it needs one to inspect the asset |
-| `config.asset` | the ERC-20 to be paid in. Must be a real ERC-20 the node can read |
+| `config.asset` | the ERC-20 to be paid in. Must be a real ERC-20 the node can read. One rule per token: a second rule for the same asset is refused |
 | `config.payTo` | who receives the funds. Usually the agent's own wallet, but a treasury address is equally valid |
-| `config.addressPatterns` | at least one regex, matched against the caller's **lowercase 0x address**. `".*"` opens the rule to everyone |
 
 A rule with a non-zero price also requires a configured **facilitator** for its
 network — the facilitator is what actually settles, so a paid rule without one
 would take signatures and never collect.
 
-## Rules are a table, evaluated cheapest-match-first
+## Prices are a table: a free match wins, otherwise the exact price signed
 
-Rules carry a position and the gate picks the **cheapest rule whose
-`addressPatterns` match the caller**. That makes tiering a matter of adding
-rows, not writing logic:
+Tiering is a matter of adding prices, not writing logic. The gate first looks for a
+free price whose `addressPatterns` match the caller; if there is one, the caller
+gets in and nothing settles. Otherwise it settles the matching price the caller
+**signed exactly** — x402 `exact` moves that amount and no other, so a signature
+for any other amount is refused with
+`invalid_exact_evm_payload_authorization_value_mismatch`:
 
 ```jsonc
-// partners call free, everyone else pays
-{ "name": "partners", "price": "0",     "config": { …, "addressPatterns": ["^0xabc…$", "^0xdef…$"] } }
-{ "name": "public",   "price": "10000", "config": { …, "addressPatterns": [".*"] } }
+// partners call free, everyone else pays — one rule, two prices
+{
+  "name": "standard turn",
+  "prices": [
+    { "price": "0",     "addressPatterns": ["^0xabc…$", "^0xdef…$"] },
+    { "price": "10000", "addressPatterns": [".*"] }
+  ],
+  "config": { … }
+}
 ```
 
-Because the cheapest match wins, a broad `".*"` rule priced below a narrow one
-makes the narrow one unreachable. When a rule seems to be ignored, compare prices
-before suspecting the patterns.
+Only `".*"` prices are advertised in a 402. A narrower paid price (a discount
+for some callers) is reachable only by a caller who knows it and signs exactly
+that amount; one who signs the advertised price pays the advertised price.
 
 ## Zero price means "identify yourself", not "no payment"
 
-A `"0"` rule still makes the caller **sign** an authorization — it is simply never
+A `"0"` price still makes the caller **sign** an authorization — it is simply never
 settled on-chain. The signature is what establishes *which wallet* is calling,
 which is the only reason address-scoped free access can exist at all.
 
-So a free agent and an unpriced agent are different things:
+The gate is always on: an agent with no rules still answers `402`, with an
+empty `accepts[]`, so nobody gets in. A free agent is a rule with a `"0"` price:
 
-| | Unpriced (no rules) | Zero-price rule |
+| | No rules | A `"0"` price open to `".*"` |
 |---|---|---|
-| caller sees | a direct answer | `402`, then answers after signing |
-| callee learns | nothing about the caller | the caller's verified wallet address |
+| caller sees | `402` with empty `accepts[]`, and no way in | `402`, then answers after signing |
+| callee learns | nothing | the caller's verified wallet address |
 | `paymentMethods` in `/.well-known/6022` | omitted | `["x402"]` |
 
-If you want to know who is calling without charging them, that is a zero-price
-rule. If you want no friction at all, define no rules.
+If you want anyone to call for free while knowing who they are, add a `"0"`
+price open to `".*"`.
 
 ## What a caller experiences
 
 1. Calls `/a2a` or `/responses` with no payment → `402` plus a `PAYMENT-REQUIRED`
-   header listing the matching rules as `accepts[]` options.
+   header listing every public (`".*"`) price that can settle as `accepts[]`
+   options. The gate doesn't know the caller yet, so private prices are never
+   listed.
 2. Signs one option with its wallet and retries with `PAYMENT-SIGNATURE`.
-3. The gate recovers the payer, checks it against the matched rule's patterns,
-   verifies with the facilitator, runs the turn, and settles **after** the
-   response is delivered.
+3. The gate recovers the payer, checks it against the prices' patterns and the
+   exact amount signed, verifies with the facilitator, runs the turn, and settles
+   **before** the response leaves. If settlement fails, the answer is withheld.
 
 That ordering is why a failed turn must return a non-2xx status: settlement is
 tied to success, so a `200` wrapping an error would charge for nothing. If you
 are implementing the endpoints yourself, see this skill.
 
 There is also a free-access shortcut ahead of x402 in the chain: a caller
-presenting a valid JWT whose address matches a zero-price rule is let through
+presenting a valid JWT whose address matches a `"0"` price is let through
 without the 402 round-trip. It changes the handshake, not who is entitled.
 
 ## Verify from the outside
@@ -154,7 +165,9 @@ python ../../call-agent-a2a/scripts/a2a_call.py --target https://agent.example.c
        --message "hi" --private-key-env AGENT_PRIVATE_KEY
 ```
 
-A `402` whose `accepts[]` is empty means no rule matched the caller — usually
-`addressPatterns` narrower than intended. A `402` that repeats after a correctly
+A `402` whose `accepts[]` is empty means the agent has no public price that can
+settle: every price is private (no `".*"` pattern), or the paid ones are on a
+network with no facilitator. It says nothing about the caller, which the gate
+doesn't know before a signature. A `402` that repeats after a correctly
 signed retry is almost always a proxy stripping the payment headers; see
 `call-agent-a2a/references/x402-payer.md`.

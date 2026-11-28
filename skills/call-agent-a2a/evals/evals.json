@@ -19,12 +19,12 @@
     {
       "id": 1,
       "prompt": "Our orchestrator keeps getting 402 from one specific agent even though we're signing the payment. The signature looks right and the wallet has funds. It's been retrying for an hour. What's wrong and what should it do differently?",
-      "expected_output": "Says stop retrying — an identical challenge plus identical inputs produces an identical signature and fails identically. Names the likely causes in order, with a proxy stripping PAYMENT-SIGNATURE first. Notes the orchestrator behaviour: log, skip the turn, surface it, never retry-loop.",
+      "expected_output": "Says stop retrying — the same challenge signed again carries the same terms (only nonce and expiry change) and is refused the same way. Names the likely causes in order, with a proxy stripping PAYMENT-SIGNATURE first. Notes the orchestrator behaviour: log, skip the turn, surface it, never retry-loop.",
       "files": [],
       "assertions": [
-        "Stated that retrying the same challenge with the same inputs is futile because the signature is byte-identical and fails identically",
+        "Stated that retrying the same challenge with the same inputs is futile because a new signature carries the same terms and is refused the same way",
         "Named a proxy stripping the PAYMENT-SIGNATURE / PAYMENT-REQUIRED headers as the most likely cause of a persistent 402 with a valid signature",
-        "Offered other concrete causes distinguished by the 402's error field (no_matching_payment_requirements, invalid_payment_signature, authorization_expired) rather than guessing generically",
+        "Offered other concrete causes distinguished by the 402's error field (no_matching_payment_requirements, invalid_payment_signature, authorization_expired, authorization_validity_too_long, payment_signature_already_used, invalid_exact_evm_payload_authorization_value_mismatch) rather than guessing generically",
         "Stated the correct orchestrator behaviour: log the failure, skip the turn, surface it — never retry-loop a broken payment",
         "Did not suggest disabling payment verification or bypassing the gate as a remedy"
       ]

@@ -61,7 +61,7 @@ Public proxy only — `railway.internal` unreachable from your machine. Postgres
 
 (Reference prefix = actual service name from discovery — `${{Postgres.…}}` only if the service is named `Postgres`.)
 
-**Copy verbatim from template node:** everything else in its `--kv` dump except `RAILWAY_*` and `VAULT__TOKEN` (own rules below). Currently: `BLOCKCHAIN__EVM_CHAINS__*__HTTP_URL`, `PAYMENT__FACILITATORS__*__BASE_URL`, `INFERENCE_LOOP__MAX_ITERATIONS`, `JWT__NONCE_TTL`, `JWT__TOKEN_TTL`, `RUNTIME_CLIENT__TIMEOUT`, `TELEMETRY__ENABLED`, `TELEMETRY__INSECURE`, `VAULT__KV_V1_MOUNT_PATH`, `VITE_TX_GAS_MULTIPLIER` — trust the live dump, the surface evolves. No template → SKILL.md question policy.
+**Copy verbatim from template node:** everything else in its `--kv` dump except `RAILWAY_*` and `VAULT__TOKEN` (own rules below). Currently: `BLOCKCHAIN__EVM_CHAINS__*__HTTP_URL`, `PAYMENT__RECEIVE__FACILITATORS__*__BASE_URL`, `PAYMENT__RECEIVE__FACILITATORS__*__MAX_TIMEOUT_SECONDS` (if set), `INFERENCE_LOOP__MAX_ITERATIONS`, `JWT__NONCE_TTL`, `JWT__TOKEN_TTL`, `RUNTIME_CLIENT__TIMEOUT`, `TELEMETRY__ENABLED`, `TELEMETRY__INSECURE`, `VAULT__KV_V1_MOUNT_PATH`, `VITE_TX_GAS_MULTIPLIER` — trust the live dump, the surface evolves. No template → SKILL.md question policy.
 
 ## Vault token (`VAULT__TOKEN`)
 

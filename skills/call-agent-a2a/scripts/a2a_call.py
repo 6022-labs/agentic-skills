@@ -606,8 +606,8 @@ def main():
         if error:
             return fail("payment", error, a2a_url=a2a_url)
 
-        # Signing the same authorization against the same challenge is
-        # byte-identical and fails identically; retrying only hides the cause.
+        # Re-signing the same challenge changes only nonce and expiry, so it is
+        # refused the same way; retrying only hides the cause.
         if presigned_header and challenge == cached:
             return fail("payment",
                         "the pre-signed payment was rejected and the peer returned the same "

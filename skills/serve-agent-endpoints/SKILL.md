@@ -134,12 +134,13 @@ Two rules that are protocol-level, not stylistic:
 ## Step 4 — decide whether to charge (optional)
 
 `/a2a` and `/responses` share one access chain, so pricing is a property of the
-agent, not of a route: price it and every way of calling it is priced. An agent
-with no payment rules simply answers, and omits `paymentMethods` from its
-discovery document.
+agent, not of a route: price it and every way of calling it is priced. Endpoints
+you serve yourself with no pricing simply answer, and omit `paymentMethods` from
+the discovery document. A 6022 agent-node always gates: with no rules it answers
+`402` with an empty `accepts[]`.
 
 If you do want to charge, the whole configuration — policy and rule routes, rule
-shape, atomic-unit prices, address-scoped tiers, and zero-price rules that
+shape, atomic-unit prices, address-scoped tiers, and zero prices that
 identify a caller without billing them — is in `references/pricing.md`. One rule
 from it is worth stating here because it is the one that silently breaks
 payments:
