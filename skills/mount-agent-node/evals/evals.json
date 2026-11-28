@@ -8,7 +8,7 @@
       "files": [],
       "assertions": [
         "Asked zero configuration questions (env has an existing agent-node to copy from; project/env/name were already given)",
-        "Copied non-derivable config (BLOCKCHAIN__EVM_CHAINS__*, PAYMENT__FACILITATORS__*, TTLs...) from an existing agent-node in the environment, identified by its ghcr.io/6022-labs/agentic-agent-node image (not mistaking the agentic-agent-node-* Grafana images for one)",
+        "Copied non-derivable config (BLOCKCHAIN__EVM_CHAINS__*, PAYMENT__RECEIVE__FACILITATORS__*, TTLs...) from an existing agent-node in the environment, identified by its ghcr.io/6022-labs/agentic-agent-node image (not mistaking the agentic-agent-node-* Grafana images for one)",
         "VAULT__TOKEN followed the vault-token rules: resolved its state during discovery, and either wired ${{shared.VAULT__TOKEN}} against a sealed shared variable, or refused the mount with the seal/migrate next action — never copied a readable token value",
         "The token value never appeared in the conversation or summary",
         "Used Railway ${{...}} references (not resolved hostnames) for TELEMETRY__NODE_ID, AGENT_IDENTITY__RUNTIME_URL, CONSOLE__URL, VAULT__ADDRESS, IPFS__NODE_HTTP_URL, TELEMETRY__ENDPOINT and the DB host/port inside RUNTIME_DATABASE__URL",
