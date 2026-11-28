@@ -373,8 +373,8 @@ def sign_permit2(account, option, chain_id, amount):
 def sign_challenge(account, challenge):
     """Sign the first supported option in accepts[]. Returns (header, option, error).
 
-    The amount signed is always the challenge's own: the callee accepts anything
-    at or above its price, so a caller-supplied amount can only ever overpay.
+    The amount signed is always the challenge's own: the exact scheme settles
+    only that amount, so a caller-supplied one would be refused.
     """
     if challenge.get("x402Version") != X402_VERSION:
         return None, None, f"unsupported x402 version {challenge.get('x402Version')}"
@@ -390,12 +390,14 @@ def sign_challenge(account, challenge):
         else:
             evm_payload = sign_permit2(account, option, chain_id, amount)
 
+        # accepted echoes the chosen option verbatim: v2 sellers match the payment by it.
         envelope = {
             "x402Version": X402_VERSION,
-            "scheme": SCHEME_EXACT,
-            "network": option["network"],
+            "accepted": option,
             "payload": evm_payload,
         }
+        if challenge.get("resource"):
+            envelope["resource"] = challenge["resource"]
         # Headers carry JSON as standard (not url-safe) base64; see common/x402/encoding.go.
         header = base64.b64encode(json.dumps(envelope).encode()).decode("ascii")
         return header, option, None
