@@ -56,6 +56,13 @@ A minimal `{"parts":[{"text":"…"}]}` will often still be processed, but omitti
 `messageId` and `role` leaves the callee unable to deduplicate or attribute the
 turn. Send them.
 
+`contextId` belongs **inside `message`**, as in the A2A spec: `SendMessage`
+params have no `contextId` of their own, so one sent at `params.contextId` is
+ignored and every turn opens a new thread. A new id opens a conversation under
+that id. A thread belongs to the wallet that opened it: an id another caller
+holds is refused with `409` `conversation_unavailable` (the agent's owner may
+resume any). Echo the id you used in `result.message.contextId`.
+
 ## Response
 
 ```jsonc
@@ -66,7 +73,8 @@ turn. Send them.
     "message": {
       "messageId": "9a1e…",
       "role": "agent",
-      "parts": [{ "text": "hi, how can I help?" }]
+      "parts": [{ "text": "hi, how can I help?" }],
+      "contextId": "prior-thread-id"
     }
   }
 }
