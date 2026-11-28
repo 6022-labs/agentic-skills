@@ -271,15 +271,24 @@ def is_supported(option):
     return method == METHOD_PERMIT2
 
 
+def signature_lifetime(option):
+    """Cap the lifetime at the callee's maxTimeoutSeconds: a 6022 agent refuses a longer one."""
+    max_timeout = option.get("maxTimeoutSeconds") or 0
+    if isinstance(max_timeout, int) and 0 < max_timeout < SIGNATURE_LIFETIME_SECONDS:
+        return max_timeout
+    return SIGNATURE_LIFETIME_SECONDS
+
+
 def sign_eip3009(account, option, chain_id, amount):
     nonce = secrets.token_bytes(32)
     now = int(time.time())
+    lifetime = signature_lifetime(option)
     authorization = {
         "from": account.address,
         "to": option["payTo"],
         "value": str(amount),
         "validAfter": str(now - CLOCK_DRIFT_TOLERANCE_SECONDS),
-        "validBefore": str(now + SIGNATURE_LIFETIME_SECONDS),
+        "validBefore": str(now + lifetime),
         "nonce": "0x" + nonce.hex(),
     }
     # The token's own EIP-712 domain — name and version come from the option's extra.
@@ -304,7 +313,7 @@ def sign_eip3009(account, option, chain_id, amount):
         "to": to_checksum_address(option["payTo"]),
         "value": int(amount),
         "validAfter": now - CLOCK_DRIFT_TOLERANCE_SECONDS,
-        "validBefore": now + SIGNATURE_LIFETIME_SECONDS,
+        "validBefore": now + lifetime,
         "nonce": nonce,
     }
     signed = Account.sign_typed_data(account.key, domain, types, message)
@@ -316,12 +325,13 @@ def sign_permit2(account, option, chain_id, amount):
     nonce = secrets.token_bytes(32)
     nonce_int = int.from_bytes(nonce, "big")
     now = int(time.time())
+    lifetime = signature_lifetime(option)
     authorization = {
         "permitted": {"token": option["asset"], "amount": str(amount)},
         "from": account.address,
         "spender": PERMIT2_SPENDER,
         "nonce": str(nonce_int),
-        "deadline": str(now + SIGNATURE_LIFETIME_SECONDS),
+        "deadline": str(now + lifetime),
         "witness": {"to": option["payTo"], "validAfter": str(now - CLOCK_DRIFT_TOLERANCE_SECONDS)},
     }
     # Permit2's domain has NO version field — adding one changes the digest.
@@ -351,7 +361,7 @@ def sign_permit2(account, option, chain_id, amount):
         "permitted": {"token": to_checksum_address(option["asset"]), "amount": int(amount)},
         "spender": to_checksum_address(PERMIT2_SPENDER),
         "nonce": nonce_int,
-        "deadline": now + SIGNATURE_LIFETIME_SECONDS,
+        "deadline": now + lifetime,
         "witness": {"to": to_checksum_address(option["payTo"]),
                     "validAfter": now - CLOCK_DRIFT_TOLERANCE_SECONDS},
     }

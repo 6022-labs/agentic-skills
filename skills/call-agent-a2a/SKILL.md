@@ -142,6 +142,8 @@ with the reason. Surface it. The realistic causes, in the order they occur:
 | `insufficient_funds` | the wallet holds native gas but not the challenge's ERC-20 `asset` |
 | `no_matching_payment_requirements` | signed for a network or asset the callee does not accept |
 | `authorization_expired` | clock skew, or too long between signing and retrying |
+| `authorization_validity_too_long` | the signature outlives the option's `maxTimeoutSeconds`; the script caps it, so a hand-built payload |
+| `payment_signature_already_used` | a signature was reused; each call needs a fresh one |
 | `invalid_payment_signature` | a hand-built payload, or the wrong EIP-712 domain |
 | `payer_limit_reached` | the wallet reached its settlements for this hour; wait for the next clock hour before signing again |
 
