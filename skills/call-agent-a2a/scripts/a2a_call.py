@@ -432,8 +432,8 @@ def send_message(url, message, timeout, payment_header=None, context_id=None):
         "role": "user",
         "parts": [{"text": message}],
     }
-    # 6022 puts the thread pointer INSIDE the message object, not at params root;
-    # a caller that omits it gets a fresh thread on every turn.
+    # A2A carries the thread pointer inside the message; params have no contextId,
+    # and a caller that omits it gets a fresh thread on every turn.
     if context_id:
         turn["contextId"] = context_id
     body = {
@@ -516,7 +516,7 @@ def main():
     parser.add_argument("--target", required=True, help="ENS domain or origin URL of the agent to call")
     parser.add_argument("--message", required=True, help="Text of the turn to send")
     parser.add_argument("--context-id",
-                        help="Thread id returned by a previous turn's reply; pass it to continue that conversation"),
+                        help="Thread id returned by a previous turn's reply; pass it to continue that conversation")
     parser.add_argument("--private-key-env", help="Env var holding the payer's private key")
     parser.add_argument("--wallet-file", help="Wallet JSON holding the payer's private key")
     parser.add_argument("--eth-rpc", default="https://ethereum-rpc.publicnode.com",

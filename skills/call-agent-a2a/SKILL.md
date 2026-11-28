@@ -127,6 +127,9 @@ python a2a_call.py --target <peer> --message "what is my project called?" \
         --private-key-env PK --trust-origin --context-id "$CTX"
 ```
 
+A 6022 Agent ties the thread to the wallet that opened it: continue it with the
+same key, or the turn is refused with `409` `conversation_unavailable`.
+
 `contextId` is a pointer, not a memory system: what the peer retrieves for it is
 its own responsibility. The report sets `contextId_not_honoured: true` when the
 peer returns a different id than the one you sent — that peer is not keeping the
