@@ -71,8 +71,11 @@ message = { from, to: payTo, value, validAfter, validBefore, nonce }
 
 `nonce` is 32 random bytes as `bytes32`; the rest are `uint256`. `validAfter` is
 `now - 60s` (clock-drift tolerance) and `validBefore` is `now + 300s` (signature
-lifetime) — the orchestrator's `X402PaymentSettings` defaults, mirrored by the
-script.
+lifetime), capped at the option's `maxTimeoutSeconds` when that is shorter — the
+orchestrator's `X402PaymentSettings` defaults, mirrored by the script. A 6022
+agent refuses a signature that outlives `maxTimeoutSeconds`
+(`authorization_validity_too_long`), and accepts each signature only once
+(`payment_signature_already_used`): sign again for every call.
 
 ### Permit2 — any ERC-20, via Uniswap's canonical contract
 
@@ -152,6 +155,8 @@ The callee re-issues a 402 whose `error` names the cause:
 | `no_matching_payment_requirements` | signed for a network/`payTo` the callee does not offer |
 | `invalid_payment_signature` | the digest did not recover to `from` — usually a wrong EIP-712 domain |
 | `authorization_expired` | `validBefore` has passed; clock skew or too slow a retry |
+| `authorization_validity_too_long` | `validBefore` (or Permit2 `deadline`) is further out than the option's `maxTimeoutSeconds` |
+| `payment_signature_already_used` | this signature was already accepted once; sign again |
 | `self_payment` | from the facilitator: your wallet is also `payTo` |
 | `payer_limit_reached` | from the facilitator: your wallet reached its settlements for this clock hour on that chain; sign again in the next one |
 
