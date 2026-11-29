@@ -10,7 +10,7 @@ Mirrors the Go implementation field for field:
 Prints one JSON report. Exit codes:
     0  the peer answered
     2  the call did not complete (the report names the stage)
-    1  the script could not run (bad arguments, missing key)
+    1  the script could not run (bad arguments, unusable key)
 
 Usage:
     python a2a_call.py --target hermes.agents.80002.6022.eth --message "hello"
@@ -541,8 +541,17 @@ def load_account(args):
         return None, f"invalid private key: {exc}"
 
 
+class _Parser(argparse.ArgumentParser):
+    """argparse exits 2 on bad arguments, which collides with 'the call did not complete'."""
+
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        sys.stderr.write(f"{self.prog}: error: {message}\n")
+        raise SystemExit(1)
+
+
 def main():
-    parser = argparse.ArgumentParser(description="Call a 6022 agent over A2A, paying x402 as the caller.")
+    parser = _Parser(description="Call a 6022 agent over A2A, paying x402 as the caller.")
     parser.add_argument("--target", required=True, help="ENS domain or origin URL of the agent to call")
     parser.add_argument("--message", required=True, help="Text of the turn to send")
     parser.add_argument("--context-id",
@@ -633,7 +642,7 @@ def main():
         # Paying is the point of no return, so it is the one step that insists on
         # a chain anchor: without it the signatures prove only that the documents
         # are self-consistent, which an impostor's are too.
-        if agent_address is None and not (args.skip_verify or args.trust_origin):
+        if agent_address is None and not args.trust_origin:
             return fail("payment",
                         "refusing to pay a peer whose identity is not anchored on-chain — "
                         "call it by its ENS name so addr() can be resolved, or pass "
@@ -674,16 +683,24 @@ def main():
             return fail("retry", error, a2a_url=a2a_url)
 
     # 6. report ----------------------------------------------------------
+    # Only a served 200 is settled; every other outcome leaves the payer uncharged.
     if response.status_code != 200:
-        return fail("call", f"peer returned HTTP {response.status_code}",
-                    a2a_url=a2a_url, body=response.text[:500], **report)
+        report["settled"] = False
+        detail = f"peer returned HTTP {response.status_code}"
+        if response.status_code == 402:
+            refused, _ = decode_challenge_header(response.headers.get(PAYMENT_REQUIRED_HEADER, ""))
+            reason = refused.get("error") if isinstance(refused, dict) else None
+            if reason:
+                report["payment_error"] = reason
+                detail += f": {reason}"
+        return fail("call", detail, body=response.text[:500], **report)
 
     # A JSON-RPC error is never settled, so it is reported before any receipt.
     error = rpc_error(response)
     if error:
         report["settled"] = False
         return fail("call", f"peer answered JSON-RPC error {error['code']}: {error['message']}",
-                    a2a_url=a2a_url, rpc_error=error, **report)
+                    rpc_error=error, **report)
 
     settlement = response.headers.get(PAYMENT_RESPONSE_HEADER)
     if settlement:
@@ -692,8 +709,7 @@ def main():
 
     text = reply_text(response)
     if text is None:
-        return fail("call", "200 with an unreadable A2A result",
-                    a2a_url=a2a_url, body=response.text[:500], **report)
+        return fail("call", "200 with an unreadable A2A result", body=response.text[:500], **report)
 
     report["ok"] = True
     report["reply"] = text

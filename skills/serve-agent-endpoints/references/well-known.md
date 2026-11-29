@@ -52,7 +52,8 @@ absent or `["x402"]`. Do not publish a method the node cannot actually settle â€
 a caller will sign a payment against it and loop.
 
 A missing or not-yet-minted payment policy yields *no* payment methods rather
-than an error: an agent that has not priced itself is free, not broken.
+than an error. That agent is not free: with no rule, its gate answers every call
+with a `402` whose `accepts[]` is empty.
 
 ## Signing â€” ES256K detached JWS (RFC 8812)
 

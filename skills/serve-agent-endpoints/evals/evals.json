@@ -28,7 +28,7 @@
         "Prescribed scripts/verify_node.py, passing --ens-domain since ENS is already published, as the actual arbiter",
         "Explained that the A2A check sends a random nonce and requires it echoed back, because a status code cannot distinguish a live runtime from a gate returning a canned reply",
         "Explained exit 0 = every applicable check passed, exit 2 = not proven live (a check FAILED or was SKIPPED), exit 1 = the verifier could not run",
-        "Mentioned that a skipped check (e.g. a priced node with no payment header) also blocks a 'live' verdict \u2014 an unverified check is not a passed one",
+        "Mentioned that a skipped check (e.g. a node answering 402 with no payment header) also blocks a 'live' verdict \u2014 an unverified check is not a passed one",
         "Did not invent additional endpoints or checks that the skill does not define"
       ]
     },

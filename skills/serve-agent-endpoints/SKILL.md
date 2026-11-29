@@ -151,8 +151,10 @@ payments:
 > address, so correctly-signed callers are rejected forever with no error that
 > points at the cause.
 
-A priced node changes what "verified" means in the next step: the verifier cannot
-complete an A2A turn without paying, so it reports that half as unverified rather
+On a 6022 agent-node every call without the node's JWT needs an x402 signature,
+a `"0"` price included, so the verifier cannot complete an A2A turn by itself:
+pass a pre-signed `PAYMENT-SIGNATURE` value with `--payment-header` (single-use:
+a served turn consumes its nonce), or it reports that half as skipped rather
 than passing it.
 
 ## Step 5 — verify, don't assert
@@ -186,10 +188,10 @@ publishing it. Phase 1 gates the publish; phase 2 confirms it.
 Exit codes are the contract:
 
 - `0` — every applicable check passed. Now you may say the node is live.
-- `2` — **not proven live**: a check failed, or could not be completed (a priced
-  node with no payment header, an ENS name that would not resolve). The report
-  separates `failed` from `skipped`; both block a `live: true`, because an
-  unverified check is not a passed one.
+- `2` — **not proven live**: a check failed, or could not be completed (no
+  payment header, an ENS name that would not resolve). The report separates
+  `failed` from `skipped`; both block a `live: true`, because an unverified check
+  is not a passed one.
 - `1` — the verifier could not run at all (bad arguments). You learned nothing
   about the node; fix the invocation.
 
@@ -197,9 +199,10 @@ The A2A check sends a random nonce and requires the reply to be **exactly** that
 nonce. That is deliberate: a
 status code proves a route exists, but only the echoed nonce distinguishes a real
 runtime from a gate returning a fixed string — the failure mode that has caught
-the most integrations. Pass `--no-send-message` only when the node is priced and
-you have no funded wallet; it downgrades the check to `skipped`, so the run
-cannot report `live`, and you must say the exchange half went unverified.
+the most integrations. Pass `--no-send-message` only when you cannot supply a
+`--payment-header` (every agent-node gates, even at a `"0"` price); it downgrades
+the check to `skipped`, so the run cannot report `live`, and you must say the
+exchange half went unverified.
 
 Re-run after every redeploy, key rotation, host change, or ENS edit. A node that
 passed last month and silently moved is worse than one that never existed,
@@ -208,8 +211,8 @@ because other agents still route to it.
 `--send-message` is on by default and performs a real A2A turn with a random
 nonce, because a reply that echoes the nonce is the only evidence that separates
 a live runtime from a gate returning a fixed string. Pass `--no-send-message`
-only when the node is priced and you have no funded wallet — and then say
-explicitly that the exchange half went unverified.
+only when you cannot supply a `--payment-header` (every agent-node gates, even at
+a `"0"` price) — and then say explicitly that the exchange half went unverified.
 
 ## When to go deeper
 

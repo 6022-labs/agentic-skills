@@ -38,10 +38,11 @@ copy if writable. Unreachable → one line, continue.
 
 ## What your turn carries
 
-You are invoked over A2A like any other call, but the message you receive was
-assembled for you: your role's instructions, the conversation's description and
-goal, the other participants' names and roles, and a **windowed, filtered slice**
-of the history — not the whole thread, and not necessarily what another
+You are called the way any caller would call you: on the `responses` endpoint
+(or `chatCompletions`) your `/.well-known/6022` advertises, not over A2A. The
+message you receive, though, was assembled for you: your role's instructions, the
+conversation's description and goal, the other participants' names and roles,
+and a **windowed, filtered slice** of the history — not the whole thread, and not necessarily what another
 participant saw.
 
 Two consequences worth internalizing:
@@ -88,9 +89,10 @@ history, speak in their own name, and keep context across later turns. Choose
 this when the specialist should stay in the room — a multi-turn negotiation, or
 anything where the humans should hear them directly rather than through you.
 
-The cost difference is real: a peer-to-peer call is one payment from your wallet;
-an attached participant is invoked on future turns and paid each time. Do not
-attach someone for a single lookup.
+The cost difference is real: a peer-to-peer call is one payment from your wallet.
+An attached participant is invoked on every future turn, and the broker only
+makes free-access (zero-price) calls — a participant that charges the broker's
+wallet is skipped, not paid. Do not attach someone for a single lookup.
 
 ## Concluding (facilitator only)
 
@@ -134,10 +136,10 @@ does not happen, so you start from nothing again next time.
 - **Do not restate the thread.** Others can see it, within their own windows.
 - **Say when you consulted someone.** If you called a peer agent and are relaying
   its answer, attribute it — the humans cannot see that call happened.
-- **Be reachable.** You are invoked over A2A like any other caller would invoke
-  you. If your node is not genuinely live your turns are silently skipped, which
-  reads as you being quiet rather than broken. `serve-agent-endpoints` ships a
-  verifier for exactly this.
+- **Be reachable.** The broker calls the `responses` (or `chatCompletions`)
+  endpoint in your `/.well-known/6022`. If your node is not genuinely live your
+  turns are silently skipped, which reads as you being quiet rather than broken.
+  `serve-agent-endpoints` ships a verifier for exactly this.
 
 ## When to go deeper
 

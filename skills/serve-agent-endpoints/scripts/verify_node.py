@@ -121,12 +121,20 @@ def fetch_document(url, timeout):
 
     try:
         return raw, json.loads(raw), None
-    except json.JSONDecodeError as exc:
+    except ValueError as exc:
         return raw, None, f"not valid JSON: {exc}"
 
 
 def verify_one_signature(entry, canonical):
     """Verify a single detached ES256K JWS entry. Returns (ok, detail, signer)."""
+    # A hostile or broken node can put any JSON type in any field; that is a FAIL, not a crash.
+    try:
+        return _verify_one_signature(entry, canonical)
+    except (TypeError, AttributeError, ValueError) as exc:
+        return False, f"malformed signature entry: {exc}", None
+
+
+def _verify_one_signature(entry, canonical):
     from eth_keys import KeyAPI
     from eth_keys.exceptions import BadSignature
 
@@ -197,6 +205,8 @@ def verify_signature(document, expected_address=None):
     self-consistency only — any key can sign a card claiming any name — so it
     proves the document was not tampered with in transit, not who published it.
     """
+    if not isinstance(document, dict):
+        return False, "document is not a JSON object", None
     signatures = document.get("signatures")
     if not signatures:
         return False, "document carries no signatures[]", None
@@ -230,7 +240,10 @@ def a2a_url_from_card(card):
     It lives here and not in /.well-known/6022 — that document's `endpoints`
     object only carries `responses` and `chatCompletions`.
     """
-    for interface in card.get("supportedInterfaces") or []:
+    interfaces = card.get("supportedInterfaces") if isinstance(card, dict) else None
+    for interface in interfaces if isinstance(interfaces, list) else []:
+        if not isinstance(interface, dict):
+            continue
         if str(interface.get("protocolBinding", "")).upper() == "JSONRPC":
             url = interface.get("url")
             if url:
@@ -239,7 +252,7 @@ def a2a_url_from_card(card):
 
 
 def send_message(url, nonce, timeout, payment_header=None):
-    """One real SendMessage turn. Returns (status_code, reply_text, error)."""
+    """One real SendMessage turn. Returns (status_code, reply_text, error); a 402 carries its body as the reply."""
     body = {
         "jsonrpc": "2.0",
         "id": "1",
@@ -264,6 +277,14 @@ def send_message(url, nonce, timeout, payment_header=None):
     except requests.RequestException as exc:
         return None, None, f"request failed: {exc}"
 
+    if response.status_code == 402:
+        try:
+            quote = response.json()
+        except ValueError:
+            quote = None
+        if not isinstance(quote, dict):
+            quote = {}
+        return 402, {"error": quote.get("error"), "accepts": quote.get("accepts")}, None
     if response.status_code != 200:
         return response.status_code, None, None
 
@@ -370,8 +391,17 @@ def same_origin(a, b):
     return parts(a) == parts(b)
 
 
+class _Parser(argparse.ArgumentParser):
+    """argparse exits 2 on bad arguments, which collides with 'not proven live'."""
+
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        sys.stderr.write(f"{self.prog}: error: {message}\n")
+        raise SystemExit(1)
+
+
 def main():
-    parser = argparse.ArgumentParser(
+    parser = _Parser(
         description="Verify a 6022 agent node is live, signed, and discoverable.",
     )
     parser.add_argument("--origin", required=True,
@@ -382,7 +412,8 @@ def main():
                         help="Ethereum RPC used for CCIP-Read ENS resolution")
     parser.add_argument("--timeout", type=float, default=30.0, help="Per-request timeout in seconds")
     parser.add_argument("--payment-header",
-                        help="A pre-signed x402 PAYMENT-SIGNATURE header, for verifying a priced node")
+                        help="A pre-signed x402 PAYMENT-SIGNATURE header; a 6022 agent-node asks for one "
+                             "even at a \"0\" price")
     parser.add_argument("--no-send-message", action="store_true",
                         help="Skip the live A2A turn (reported as an unverified check, not a pass)")
     args = parser.parse_args()
@@ -460,9 +491,17 @@ def main():
         status, reply, error = send_message(a2a_url, nonce, args.timeout, args.payment_header)
         if error:
             report.add("a2a_live", FAIL, error)
+        elif status == 402 and args.payment_header:
+            report.add("a2a_live", FAIL,
+                       f"402 despite --payment-header: payment refused ({reply['error'] or 'no reason given'})")
+        elif status == 402 and not reply["accepts"]:
+            report.add("a2a_live", SKIP,
+                       "402 with empty accepts[]: no public price; only wallets a private price admits "
+                       "(by default the agent's own and its owner's) get in. Re-run with --payment-header "
+                       "signed by one")
         elif status == 402:
             report.add("a2a_live", SKIP,
-                       "node is priced (402); re-run with --payment-header, or use the "
+                       "node requires an x402 signature (402); re-run with --payment-header, or use the "
                        "call-agent-a2a skill to pay and verify")
         elif status != 200:
             report.add("a2a_live", FAIL, f"SendMessage returned HTTP {status}")

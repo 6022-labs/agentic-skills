@@ -108,5 +108,5 @@ post-mint mutation calls.
 
 The rule is the same for every framework, gated or not, static or dynamic:
 `scripts/verify_node.py` exits 0, against the same origin the ENS record points
-at, including a real payment round-trip if the node is priced. "It deployed
+at, including a real payment round-trip if the node answers `402`. "It deployed
 successfully" is not the same claim and has repeatedly not been true.
