@@ -54,6 +54,8 @@ METHOD_PERMIT2 = "permit2"
 PAYMENT_REQUIRED_HEADER = "PAYMENT-REQUIRED"
 PAYMENT_SIGNATURE_HEADER = "PAYMENT-SIGNATURE"
 PAYMENT_RESPONSE_HEADER = "PAYMENT-RESPONSE"
+A2A_VERSION_HEADER = "A2A-Version"
+A2A_VERSION = "1.0"
 
 MAX_DOCUMENT_BYTES = 1024 * 1024
 DEFAULT_CACHE = Path.home() / ".agentic" / "x402-challenges.json"
@@ -441,7 +443,7 @@ def store_cache(path, key, challenge):
 def send_message(url, message, timeout, payment_header=None, context_id=None):
     turn = {
         "messageId": str(uuid.uuid4()),
-        "role": "user",
+        "role": "ROLE_USER",
         "parts": [{"text": message}],
     }
     # A2A carries the thread pointer inside the message; params have no contextId,
@@ -454,7 +456,8 @@ def send_message(url, message, timeout, payment_header=None, context_id=None):
         "method": "SendMessage",
         "params": {"message": turn},
     }
-    headers = {"Content-Type": "application/json"}
+    # Without it a spec server must read the request as A2A 0.3.
+    headers = {"Content-Type": "application/json", A2A_VERSION_HEADER: A2A_VERSION}
     if payment_header:
         headers[PAYMENT_SIGNATURE_HEADER] = payment_header
     try:
@@ -475,6 +478,21 @@ def reply_context_id(response):
     except (ValueError, KeyError, TypeError):
         return None
     return value if isinstance(value, str) else None
+
+
+def rpc_error(response):
+    """The JSON-RPC error a peer answered with on HTTP 200, as {code, message, reason}, or None."""
+    try:
+        error = response.json().get("error")
+    except (ValueError, AttributeError):
+        return None
+    if not isinstance(error, dict):
+        return None
+    reason = None
+    data = error.get("data")
+    if isinstance(data, list) and data and isinstance(data[0], dict):
+        reason = data[0].get("reason")
+    return {"code": error.get("code"), "message": error.get("message"), "reason": reason}
 
 
 def reply_text(response):
@@ -659,6 +677,13 @@ def main():
     if response.status_code != 200:
         return fail("call", f"peer returned HTTP {response.status_code}",
                     a2a_url=a2a_url, body=response.text[:500], **report)
+
+    # A JSON-RPC error is never settled, so it is reported before any receipt.
+    error = rpc_error(response)
+    if error:
+        report["settled"] = False
+        return fail("call", f"peer answered JSON-RPC error {error['code']}: {error['message']}",
+                    a2a_url=a2a_url, rpc_error=error, **report)
 
     settlement = response.headers.get(PAYMENT_RESPONSE_HEADER)
     if settlement:

@@ -1,6 +1,6 @@
 # `POST /a2a` — receiving Agent-to-Agent calls
 
-JSON-RPC 2.0, method `SendMessage`, one turn in, one immediate reply out. Route
+JSON-RPC 2.0, A2A 1.0. `SendMessage` is one turn in, one immediate reply out. Route
 constant `A2AMessageEndpoint = "/a2a"` in
 `agentic-agent-node/src/gateway_mvc/reasoning/a2a_message_controller.go`,
 registered as an **unauthenticated** route behind the same
@@ -35,7 +35,7 @@ invisible even when its `/a2a` works perfectly.
   "params": {
     "message": {
       "messageId": "3f2c…",
-      "role": "user",
+      "role": "ROLE_USER",
       "parts": [{ "text": "hello" }],
       "contextId": "prior-thread-id"
     }
@@ -43,18 +43,28 @@ invisible even when its `/a2a` works perfectly.
 }
 ```
 
+Send `A2A-Version: 1.0`, or no header. Another version, or an A2A 0.3 method name
+like `message/send`, answers `-32009`.
+
+| Method | Answer |
+|--------|--------|
+| `SendMessage` | runs one turn |
+| `ListTasks` | an empty page: no task is ever kept |
+| `GetTask`, `CancelTask` | `-32001` task not found |
+| `SendStreamingMessage`, `SubscribeToTask`, `GetExtendedAgentCard` | `-32004` unsupported |
+| push-notification config methods | `-32003` unsupported |
+| anything else | `-32601` method not found |
+
 | Field | Notes |
 |-------|-------|
-| `method` | exactly `"SendMessage"` — the only method handled |
 | `id` | raw JSON, echoed back; string or number |
-| `message.messageId` | caller-generated id for this message |
-| `message.role` | `"user"` for an inbound turn |
-| `message.parts[]` | ProtoJSON oneof; only the `text` variant is read — file/data parts contribute nothing. All parts' text is concatenated |
+| `message.messageId` | required; caller-generated id for this message |
+| `message.role` | required; `"ROLE_USER"` (the 0.3 spelling `"user"` is still accepted) |
+| `message.parts[]` | ProtoJSON oneof; only `text` is served, all parts' text concatenated. A `raw`, `url` or `data` part answers `-32005` |
+| `message.taskId` | answers `-32001`: no task is ever kept |
 | `message.contextId` | optional; links this turn to a prior thread. See "threading" below |
 
-A minimal `{"parts":[{"text":"…"}]}` will often still be processed, but omitting
-`messageId` and `role` leaves the callee unable to deduplicate or attribute the
-turn. Send them.
+A message without `messageId` or `role` is refused with `-32602`.
 
 `contextId` belongs **inside `message`**, as in the A2A spec: `SendMessage`
 params have no `contextId` of their own, so one sent at `params.contextId` is
@@ -80,17 +90,34 @@ resume any). Echo the id you used in `result.message.contextId`.
 }
 ```
 
-## Failures travel as HTTP status, not as a JSON-RPC error
+## Failures are JSON-RPC errors, never charged
 
-Any failure returns a non-2xx status — `400` malformed body, `402` payment
-required, `502` `runtime_unavailable` — never a JSON-RPC `error` object inside a
-`200`.
+What the gate in front answers stays HTTP: `402` with the x402 challenge, `429`
+for the rate limit, `413` for a body over the size limit, and `502` when the
+access decision or the facilitator is unavailable. Every failure of the call
+itself is a JSON-RPC error on HTTP `200`:
 
-This is not stylistic. The payment gate settles the caller's payment when the
-response succeeds. A `200` that wraps a failure charges the caller for an answer
-they did not get, and does it silently on both sides. If you are implementing
-`/a2a` in an external runtime, mirror this: **a turn that did not produce real
-content must not return 2xx.**
+```jsonc
+{ "jsonrpc": "2.0", "id": "1",
+  "error": { "code": -32602, "message": "message must contain non-empty text",
+             "data": [{ "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                        "reason": "INVALID_PARAMS", "domain": "a2a-protocol.org",
+                        "metadata": { "field": "params.message" } }] } }
+```
+
+| Code | When |
+|------|------|
+| `-32700` | the body is not JSON |
+| `-32600` | not JSON-RPC 2.0, or no `id` |
+| `-32601` | unknown method |
+| `-32602` | invalid params: empty text, missing `messageId`, role not `ROLE_USER`, a `contextId` another wallet holds |
+| `-32603` | the runtime or its model failed |
+| `-32001` `-32003` `-32004` `-32005` `-32009` | the A2A cases above |
+
+A `200` carrying an error is not a served turn, so the payment gate neither
+settles it nor keeps the signature: the caller can retry with the same one. If
+you implement `/a2a` in an external runtime, keep that rule: **a call that did
+not serve a turn must not be settled.** Only `SendMessage` ever is.
 
 ## An inbox is not A2A
 
