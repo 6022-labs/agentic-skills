@@ -134,8 +134,9 @@ eth-account output work unchanged.
    — so it recovers the signer **once per candidate** rather than guessing.
 3. Recovers the payer and checks it equals the authorization's `from`.
 4. Checks the payer against the matched rule's `addressPatterns`.
-5. Verifies with the facilitator, runs the turn, and settles **after** the
-   response is delivered — which is why a failed turn must return non-2xx.
+5. Verifies with the facilitator, runs the turn, and settles before the response
+   leaves. A failed turn (a non-2xx, or a JSON-RPC error on `/a2a`) is never
+   settled.
 
 ## Zero-price rules
 
