@@ -74,8 +74,9 @@ message = { from, to: payTo, value, validAfter, validBefore, nonce }
 lifetime), capped at the option's `maxTimeoutSeconds` when that is shorter — the
 orchestrator's `X402PaymentSettings` defaults, mirrored by the script. A 6022
 agent refuses a signature that outlives `maxTimeoutSeconds`
-(`authorization_validity_too_long`), and accepts each signature only once
-(`payment_signature_already_used`): sign again for every call.
+(`authorization_validity_too_long`), and accepts each signature for one served
+call only (`payment_signature_already_used`) — a failed call releases it — so
+sign again for every call.
 
 ### Permit2 — any ERC-20, via Uniswap's canonical contract
 
@@ -134,9 +135,11 @@ eth-account output work unchanged.
    — so it recovers the signer **once per candidate** rather than guessing.
 3. Recovers the payer and checks it equals the authorization's `from`.
 4. Checks the payer against the matched rule's `addressPatterns`.
-5. Verifies with the facilitator, runs the turn, and settles before the response
-   leaves. A failed turn (a non-2xx, or a JSON-RPC error on `/a2a`) is never
-   settled.
+5. A zero-price match skips the facilitator; a paid one is verified with it. It
+   then runs the turn and settles before the response leaves. A failed turn (a
+   non-2xx, or a JSON-RPC error on `/a2a`) is never settled and releases the
+   signature, so it can be retried as is. A settlement the facilitator refuses
+   withholds the answer and returns `402` `settlement_failed`.
 
 ## Zero-price rules
 
@@ -158,7 +161,7 @@ The callee re-issues a 402 whose `error` names the cause:
 | `error` | Meaning |
 |---------|---------|
 | `malformed_payment_signature` | the header is not base64 JSON, or not x402 v2 |
-| `no_matching_payment_requirements` | signed for a network/`payTo` the callee does not offer |
+| `no_matching_payment_requirements` | signed for a network/`payTo` the callee does not offer, or from a wallet none of its prices admits |
 | `invalid_exact_evm_payload_authorization_value_mismatch` | the signed value, or `accepted.amount`, is not exactly a price you are entitled to |
 | `invalid_payment_signature` | the digest did not recover to `from` — usually a wrong EIP-712 domain |
 | `authorization_expired` | `validBefore` has passed; clock skew or too slow a retry |
@@ -166,6 +169,9 @@ The callee re-issues a 402 whose `error` names the cause:
 | `payment_signature_already_used` | this signature was already accepted once; sign again |
 | `self_payment` | from the facilitator: your wallet is also `payTo` |
 | `payer_limit_reached` | from the facilitator: your wallet reached its settlements for this clock hour on that chain; sign again in the next one |
+| `insufficient_funds` | from the facilitator: your wallet holds less of the asset than the amount |
+| `permit2_allowance_required` | from the facilitator: your wallet has not approved Permit2 for this asset and amount |
+| `settlement_failed` | settlement failed after the turn ran; the answer is withheld and nothing was charged |
 
 A second identical challenge after a correctly-signed retry is not a reason to
 try again — the inputs are unchanged, so the output will be too. Surface it.

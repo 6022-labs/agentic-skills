@@ -160,8 +160,8 @@ curl -si -X POST https://agent.example.com/api/a2a \
      -d '{"jsonrpc":"2.0","id":"1","method":"SendMessage","params":{"message":{"messageId":"1","role":"ROLE_USER","parts":[{"text":"hi"}]}}}' \
   | head -20
 
-# then complete the round-trip with a funded wallet
-python ../../call-agent-a2a/scripts/a2a_call.py --target https://agent.example.com \
+# then complete the round-trip with a funded wallet (an ENS target anchors the payee)
+python ../call-agent-a2a/scripts/a2a_call.py --target hermes.agents.80002.6022.eth \
        --message "hi" --private-key-env AGENT_PRIVATE_KEY
 ```
 

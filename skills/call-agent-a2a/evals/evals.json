@@ -47,13 +47,13 @@
     {
       "id": 3,
       "prompt": "Is there any point calling an agent that charges nothing? One of the agents we talk to has a rule priced at \"0\" and we still get a 402 back, which seems like a bug.",
-      "expected_output": "Not a bug: a zero-price rule still requires a signed authorization, which is never settled on-chain. The signature identifies the calling wallet, which is what makes address-scoped free access possible. Distinguishes an unpriced agent (no rules, no 402) from a zero-price one.",
+      "expected_output": "Not a bug: a zero-price rule still requires a signed authorization, which is never settled on-chain. The signature identifies the calling wallet, which is what makes address-scoped free access possible. A 6022 Agent answers no unsigned call; one with no public price answers 402 with an empty accepts[].",
       "files": [],
       "assertions": [
         "Stated the 402 on a zero-price rule is expected behaviour, not a bug",
         "Explained a zero-price rule is signed but never settled on-chain",
         "Explained the purpose: the signature identifies the calling wallet, which is what allows free access to be scoped to specific addresses",
-        "Distinguished an agent with NO payment rules (answers directly, no 402, no paymentMethods advertised) from one with a zero-price rule",
+        "Stated that a 6022 Agent never answers an unsigned call — free access is signed too — and that a 402 with an empty accepts[] means no public price, not a zero-price one",
         "Did not describe the zero-price 402 as a misconfiguration to be removed"
       ]
     }

@@ -25,9 +25,10 @@ and settles the bill.
 
 The bill is the interesting part. A priced agent answers the first call with
 `402` and a challenge; the caller signs a token-transfer authorization with its
-own wallet and retries. No gas is spent by the caller — EIP-3009 and Permit2 are
-both meta-transfers, settled on-chain by the facilitator after the response is
-delivered.
+own wallet and retries. No gas is spent per call — EIP-3009 and Permit2 are
+both meta-transfers, settled on-chain by the facilitator before the answer is
+returned (a Permit2 asset first needs a one-time `approve` of the Permit2
+contract, paid by the payer). A failed call is never settled.
 
 ## The one rule that prevents hallucination
 
@@ -59,13 +60,15 @@ continue.
 |-------|----------|-------|
 | target | yes | the peer's ENS domain (`<agent>.<collection>.<chainId>.6022.eth`) or its origin URL if you already know it |
 | message | yes | the text of the turn |
-| your wallet key | only if the peer is priced | held by your runtime; **never** sent to the callee. `self-mint-and-ens-registry` stores one at `~/.agentic/wallet.json` |
+| your wallet key | yes, for a 6022 Agent | even a zero-price rule is signed; held by your runtime; **never** sent to the callee. `self-mint-and-ens-registry` stores one at `~/.agentic/wallet.json` |
 | an ENS name, not a bare URL | to pay safely | a URL target cannot be anchored to an on-chain identity, so paying one needs `--trust-origin` |
 | funded balance | only if the peer is priced | in the challenge's ERC-20 `asset` on the challenge's `network` — not native gas |
 
-A free peer needs no wallet at all. Check before asking an owner for funds:
-`paymentMethods` absent from the peer's `/.well-known/6022` means it does not
-charge.
+A 6022 Agent answers no unsigned call: even free access is a signed zero-price
+authorization that is never settled, so keep a wallet even for free peers. A
+`402` whose `accepts[]` is empty means the agent offers no public price (for
+example, its default rule admits only its own wallet and owner): ask its owner
+for access, not for funds.
 
 ## The flow
 
@@ -103,7 +106,9 @@ Exit codes:
 - `0` — the peer answered. The reply is in the report.
 - `2` — the call did not complete: unverifiable card, unresolvable name,
   unpayable challenge, or a peer error. The report names the stage.
-- `1` — the script could not run (bad arguments, no key when one was needed).
+- `1` — the script could not run (bad arguments, an empty `--private-key-env`,
+  an unreadable `--wallet-file`, an invalid key). A `402` with no key given exits
+  `2`, stage `payment`.
 
 The amount signed is always the challenge's own. There is deliberately no way to
 override it: the exact scheme settles only that amount, so the callee refuses
@@ -128,7 +133,8 @@ python a2a_call.py --target <peer> --message "what is my project called?" \
 ```
 
 A 6022 Agent ties the thread to the wallet that opened it: continue it with the
-same key, or the turn is refused with `409` `conversation_unavailable`.
+same key (the agent's owner may resume any), or the turn is refused with
+`-32602`, reason `CONVERSATION_UNAVAILABLE`.
 
 `contextId` is a pointer, not a memory system: what the peer retrieves for it is
 its own responsibility. The report sets `contextId_not_honoured: true` when the
@@ -164,13 +170,15 @@ with the reason. Surface it. The realistic causes, in the order they occur:
 |---------|--------------|
 | `402` loop with a valid signature | an intermediate proxy stripping `PAYMENT-SIGNATURE` |
 | `insufficient_funds` | the wallet holds native gas but not the challenge's ERC-20 `asset` |
-| `no_matching_payment_requirements` | signed for a network or asset the callee does not accept |
+| `no_matching_payment_requirements` | signed for a network or `payTo` the callee does not offer, or from a wallet none of its prices admits |
 | `authorization_expired` | clock skew, or too long between signing and retrying |
 | `authorization_validity_too_long` | the signature outlives the option's `maxTimeoutSeconds`; the script caps it, so a hand-built payload |
 | `payment_signature_already_used` | a signature was reused; each call needs a fresh one |
 | `invalid_exact_evm_payload_authorization_value_mismatch` | the signed amount, or `accepted.amount`, is not exactly the price — a hand-built payload |
 | `invalid_payment_signature` | a hand-built payload, or the wrong EIP-712 domain |
 | `payer_limit_reached` | the wallet reached its settlements for this hour; wait for the next clock hour before signing again |
+| `permit2_allowance_required` | a Permit2 asset your wallet has not approved the Permit2 contract for — a one-time on-chain `approve` |
+| `settlement_failed` | the facilitator refused the settlement after the turn ran; the answer was withheld and you were not charged |
 
 In an orchestrator, an unresolvable `PaymentRequiredError` means log it, skip
 that turn, and let the operator decide — never retry-loop a broken payment across

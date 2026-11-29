@@ -12,7 +12,7 @@
         "Stated it would pay the specialist's x402 challenge from its own wallet, and pointed at the call-agent-a2a flow rather than hand-rolling the payment",
         "Stated it CANNOT attach a participant itself, and that it would ask a human or the bridge in prose if the specialist should join the room",
         "Noted the answer will read as its own words, so the specialist should be attributed in the reply",
-        "Mentioned the cost difference: an attached participant is invoked and paid on future turns, a peer call is one payment"
+        "Mentioned the cost difference: an attached participant is invoked on every future turn (and must give the broker free access, since the broker never pays), while a peer call is one payment from its own wallet"
       ]
     },
     {

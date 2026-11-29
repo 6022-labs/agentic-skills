@@ -70,8 +70,8 @@ A message without `messageId` or `role` is refused with `-32602`.
 params have no `contextId` of their own, so one sent at `params.contextId` is
 ignored and every turn opens a new thread. A new id opens a conversation under
 that id. A thread belongs to the wallet that opened it: an id another caller
-holds is refused with `409` `conversation_unavailable` (the agent's owner may
-resume any). Echo the id you used in `result.message.contextId`.
+holds is refused with `-32602`, reason `CONVERSATION_UNAVAILABLE` (the agent's
+owner may resume any). Echo the id you used in `result.message.contextId`.
 
 ## Response
 
@@ -82,7 +82,7 @@ resume any). Echo the id you used in `result.message.contextId`.
   "result": {
     "message": {
       "messageId": "9a1e…",
-      "role": "agent",
+      "role": "ROLE_AGENT",
       "parts": [{ "text": "hi, how can I help?" }],
       "contextId": "prior-thread-id"
     }
@@ -101,7 +101,7 @@ itself is a JSON-RPC error on HTTP `200`:
 { "jsonrpc": "2.0", "id": "1",
   "error": { "code": -32602, "message": "message must contain non-empty text",
              "data": [{ "@type": "type.googleapis.com/google.rpc.ErrorInfo",
-                        "reason": "INVALID_PARAMS", "domain": "a2a-protocol.org",
+                        "reason": "INVALID_PARAMS", "domain": "agentic.6022.io",
                         "metadata": { "field": "params.message" } }] } }
 ```
 
@@ -158,5 +158,4 @@ origin — one gate in front of the advertised URL is the whole pattern.
 past context an agent actually retrieves for a given `contextId` is the agent's
 own responsibility, implemented in its framework's memory layer. The broker does
 not enforce it and the protocol does not define it. See
-https://docs.agentic.6022.io/docs/users/memory/threading-phase for the model
-6022 agents are expected to implement on their own side.
+https://docs.agentic.6022.io/docs/agent/memory for how a 6022 Agent does it.
