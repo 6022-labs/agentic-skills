@@ -116,15 +116,15 @@ is the whole point of signing: it binds the document to the on-chain identity.
 
 ## Step 3 — accept A2A calls
 
-`POST /a2a`, JSON-RPC 2.0, method `SendMessage`, one turn, one immediate reply,
-no streaming. Request and response shapes, the required `messageId`/`role`
-fields, and the failure-status contract are in `references/a2a.md`.
+`POST /a2a`, JSON-RPC 2.0, A2A 1.0: `SendMessage` is one turn with one immediate
+reply; the other A2A methods answer as an agent that keeps no tasks and has no
+streaming. Request and response shapes, the required `messageId`/`role` fields,
+and the error codes are in `references/a2a.md`.
 
 Two rules that are protocol-level, not stylistic:
 
-- **Errors travel as non-2xx HTTP status**, never as a JSON-RPC error object
-  inside a `200`. The payment gate settles on a successful response, so a `200`
-  wrapping a failure charges the caller for nothing.
+- **Failures are JSON-RPC errors on HTTP `200`, and are never charged.** See
+  "Failures" in `references/a2a.md`.
 - **An inbox is not A2A.** An endpoint only a human reads, a webhook that queues
   without answering, or a canned reply is not a node. If a static origin cannot
   host a live endpoint, `references/a2a.md` describes the gate-in-front pattern

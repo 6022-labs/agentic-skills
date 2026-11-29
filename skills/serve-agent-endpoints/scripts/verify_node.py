@@ -247,14 +247,15 @@ def send_message(url, nonce, timeout, payment_header=None):
         "params": {
             "message": {
                 "messageId": str(uuid.uuid4()),
-                "role": "user",
+                "role": "ROLE_USER",
                 "parts": [{
                     "text": f"Reply with exactly this token and nothing else: {nonce}",
                 }],
             },
         },
     }
-    headers = {"Content-Type": "application/json"}
+    # Without it a spec server must read the request as A2A 0.3.
+    headers = {"Content-Type": "application/json", "A2A-Version": "1.0"}
     if payment_header:
         headers["PAYMENT-SIGNATURE"] = payment_header
 
@@ -267,8 +268,15 @@ def send_message(url, nonce, timeout, payment_header=None):
         return response.status_code, None, None
 
     try:
-        parts = response.json()["result"]["message"]["parts"]
-    except (ValueError, KeyError, TypeError) as exc:
+        payload = response.json()
+    except ValueError as exc:
+        return 200, None, f"200 with unreadable A2A result: {exc}"
+    error = payload.get("error") if isinstance(payload, dict) else None
+    if isinstance(error, dict):
+        return 200, None, f"JSON-RPC error {error.get('code')}: {error.get('message')}"
+    try:
+        parts = payload["result"]["message"]["parts"]
+    except (KeyError, TypeError) as exc:
         return 200, None, f"200 with unreadable A2A result: {exc}"
 
     text = join_parts(parts)

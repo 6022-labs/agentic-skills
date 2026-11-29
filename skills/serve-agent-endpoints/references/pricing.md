@@ -140,9 +140,9 @@ price open to `".*"`.
    exact amount signed, verifies with the facilitator, runs the turn, and settles
    **before** the response leaves. If settlement fails, the answer is withheld.
 
-That ordering is why a failed turn must return a non-2xx status: settlement is
-tied to success, so a `200` wrapping an error would charge for nothing. If you
-are implementing the endpoints yourself, see this skill.
+That ordering is why a failed turn must never be settled: `/responses` fails
+with a non-2xx status, `/a2a` with a JSON-RPC error the gate is told about (see
+`a2a.md`). If you are implementing the endpoints yourself, see this skill.
 
 There is also a free-access shortcut ahead of x402 in the chain: a caller
 presenting a valid JWT whose address matches a `"0"` price is let through
@@ -157,7 +157,7 @@ way a caller does:
 # expect 402 with a PAYMENT-REQUIRED header
 curl -si -X POST https://agent.example.com/api/a2a \
      -H 'Content-Type: application/json' \
-     -d '{"jsonrpc":"2.0","id":"1","method":"SendMessage","params":{"message":{"messageId":"1","role":"user","parts":[{"text":"hi"}]}}}' \
+     -d '{"jsonrpc":"2.0","id":"1","method":"SendMessage","params":{"message":{"messageId":"1","role":"ROLE_USER","parts":[{"text":"hi"}]}}}' \
   | head -20
 
 # then complete the round-trip with a funded wallet
