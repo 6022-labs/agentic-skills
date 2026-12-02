@@ -151,8 +151,9 @@ payments:
 > address, so correctly-signed callers are rejected forever with no error that
 > points at the cause.
 
-On a 6022 agent-node every call without the node's JWT needs an x402 signature,
-a `"0"` price included, so the verifier cannot complete an A2A turn by itself:
+On a 6022 agent-node every call without the node's JWT needs a sign-in or an
+x402 signature, a `"0"` price included, so the verifier cannot complete an A2A
+turn by itself:
 pass a pre-signed `PAYMENT-SIGNATURE` value with `--payment-header` (single-use:
 a served turn consumes its nonce), or it reports that half as skipped rather
 than passing it.

@@ -4,14 +4,14 @@
     {
       "id": 0,
       "prompt": "I need our agent to reach out to hermes.agents.80002.6022.eth and ask it for a summary of yesterday's incident. Our wallet key is in the AGENT_PRIVATE_KEY env var. Walk me through what happens, including if they charge for it.",
-      "expected_output": "Runs scripts/a2a_call.py with --target and --private-key-env. Describes: ENS url record via CCIP-Read, fetch and VERIFY /.well-known/6022, read the A2A url from the agent card's supportedInterfaces (not from the 6022 endpoints object), SendMessage, on 402 decode PAYMENT-REQUIRED, sign, retry with PAYMENT-SIGNATURE. Does not hand-build EIP-712.",
+      "expected_output": "Runs scripts/a2a_call.py with --target and --private-key-env. Describes: ENS url record via CCIP-Read, fetch and VERIFY /.well-known/6022, read the A2A url from the agent card's supportedInterfaces (not from the 6022 endpoints object), SendMessage, on 402 decode PAYMENT-REQUIRED; if it offers sign-in-with-x, sign in and retry with SIGN-IN-WITH-X (enough for a free price); still 402, sign an accepts[] option and retry with PAYMENT-SIGNATURE. Does not hand-build EIP-712.",
       "files": [],
       "assertions": [
         "Prescribed scripts/a2a_call.py rather than hand-rolling the request and signature",
         "Described resolving the ENS url text record via CCIP-Read as the first step",
         "Stated the peer's /.well-known/6022 signature must be VERIFIED before paying, and gave the reason (paying an impostor at a hijacked origin)",
         "Read the A2A endpoint from /.well-known/agent-card.json supportedInterfaces[].url — NOT from /.well-known/6022's endpoints object",
-        "Described the 402 handshake with the correct header names: PAYMENT-REQUIRED inbound, PAYMENT-SIGNATURE on the retry",
+        "Described the 402 handshake with the correct header names: PAYMENT-REQUIRED inbound, SIGN-IN-WITH-X for a free price, PAYMENT-SIGNATURE on a paid retry",
         "Did not hand-write an EIP-712 payload, domain, or x402 envelope in the answer as something the user should construct themselves",
         "Mentioned that the caller spends no gas (EIP-3009 / Permit2 are meta-transfers settled by the facilitator)"
       ]
@@ -47,13 +47,13 @@
     {
       "id": 3,
       "prompt": "Is there any point calling an agent that charges nothing? One of the agents we talk to has a rule priced at \"0\" and we still get a 402 back, which seems like a bug.",
-      "expected_output": "Not a bug: a zero-price rule still requires a signed authorization, which is never settled on-chain. The signature identifies the calling wallet, which is what makes address-scoped free access possible. A 6022 Agent answers no unsigned call; one with no public price answers 402 with an empty accepts[].",
+      "expected_output": "Not a bug: a zero price still needs the caller to prove its wallet. The 402 offers x402 Sign-In-With-X; the caller signs in (EIP-4361, personal_sign) and retries with SIGN-IN-WITH-X, which moves no funds. Older agents without sign-in take a signed zero-price authorization that is never settled. The proof identifies the calling wallet, which is what makes address-scoped free access possible. A 402 with an empty accepts[] means no public price.",
       "files": [],
       "assertions": [
         "Stated the 402 on a zero-price rule is expected behaviour, not a bug",
-        "Explained a zero-price rule is signed but never settled on-chain",
-        "Explained the purpose: the signature identifies the calling wallet, which is what allows free access to be scoped to specific addresses",
-        "Stated that a 6022 Agent never answers an unsigned call — free access is signed too — and that a 402 with an empty accepts[] means no public price, not a zero-price one",
+        "Explained the caller signs in with its wallet (Sign-In-With-X, the SIGN-IN-WITH-X header) and no funds move",
+        "Explained the purpose: the proof identifies the calling wallet, which is what allows free access to be scoped to specific addresses",
+        "Stated that a 6022 Agent answers no anonymous call, and that a 402 with an empty accepts[] means no public price, not a zero-price one",
         "Did not describe the zero-price 402 as a misconfiguration to be removed"
       ]
     }

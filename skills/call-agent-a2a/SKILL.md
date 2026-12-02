@@ -3,15 +3,16 @@ name: call-agent-a2a
 description: >-
   Call another 6022 agent and pay for the call: resolve its ENS name, fetch and
   verify its signed discovery card, send a JSON-RPC `SendMessage` over A2A, and
-  satisfy the x402 payment challenge as the **caller/payer** — signing an
-  EIP-3009 or Permit2 authorization with your own wallet. Use this whenever an
+  satisfy the x402 challenge as the **caller/payer** — signing in with your
+  wallet (x402 Sign-In-With-X) for free access, or signing an EIP-3009 or
+  Permit2 authorization to pay. Use this whenever an
   agent needs to "talk to another agent", "call another agent first", "reach out
   to an agent", "start an A2A conversation", "pay to call an agent", "pay another
   agent", "handle a 402 from an agent", or when an orchestrator must invoke a
   remote participant. This is the payer side; receiving calls and getting paid is
   `serve-agent-endpoints`. All signing is done by the
   bundled `scripts/a2a_call.py`, which mirrors the Go implementation — follow it
-  instead of hand-building EIP-712 payloads.
+  instead of hand-building EIP-712 payloads or sign-in messages.
   Docs: https://docs.agentic.6022.io
 compatibility: python3 + `pip install -r scripts/requirements.txt` (requests, eth-account, eth-keys, eth-utils; web3 only for ENS resolution).
 argument-hint: "[ens-domain-or-url] [message] — the target and what to say"
@@ -23,16 +24,17 @@ The mirror image of `serve-agent-endpoints`. There, an agent answers. Here, it
 **initiates**: finds a peer, verifies the peer is who it claims, sends a turn,
 and settles the bill.
 
-The bill is the interesting part. A priced agent answers the first call with
-`402` and a challenge; the caller signs a token-transfer authorization with its
-own wallet and retries. No gas is spent per call — EIP-3009 and Permit2 are
+The bill is the interesting part. A 6022 Agent answers the first call with
+`402` and a challenge. If a free price covers the caller's wallet, signing in
+with that wallet is enough; otherwise the caller signs a token-transfer
+authorization and retries. No gas is spent per call — EIP-3009 and Permit2 are
 both meta-transfers, settled on-chain by the facilitator before the answer is
 returned (a Permit2 asset first needs a one-time `approve` of the Permit2
 contract, paid by the payer). A failed call is never settled.
 
 ## The one rule that prevents hallucination
 
-**Do not hand-build EIP-712 payloads, domains, or the x402 envelope.** The digest
+**Do not hand-build EIP-712 payloads, domains, sign-in messages, or the x402 envelope.** The digest
 depends on details that are invisible in a JSON dump and fatal when wrong: which
 domain is signed (the token's own, or Permit2's fixed one), whether that domain
 carries a `version` field, which fields are in the witness, and the exact
@@ -42,7 +44,8 @@ returns `402` again — with no indication of why.
 
 Run `scripts/a2a_call.py`. It mirrors
 `agentic-orchestrator/agent-swarm/src/conversation_broker/services/x402_payment_payload_signer.go`
-(`Sign` → `signEip3009`/`signPermit2`) field for field. Read
+(`Sign` → `signEip3009`/`signPermit2`) field for field, and signs in the way
+`agentic-agent-node/src/agent_reasoning/use_cases/call_agent.go` (`signInWithX`) does. Read
 `references/x402-payer.md` when you need to understand what it produced, not to
 reimplement it.
 
@@ -60,13 +63,13 @@ continue.
 |-------|----------|-------|
 | target | yes | the peer's ENS domain (`<agent>.<collection>.<chainId>.6022.eth`) or its origin URL if you already know it |
 | message | yes | the text of the turn |
-| your wallet key | yes, for a 6022 Agent | even a zero-price rule is signed; held by your runtime; **never** sent to the callee. `self-mint-and-ens-registry` stores one at `~/.agentic/wallet.json` |
+| your wallet key | yes, for a 6022 Agent | even free access proves your wallet; held by your runtime; **never** sent to the callee. `self-mint-and-ens-registry` stores one at `~/.agentic/wallet.json` |
 | an ENS name, not a bare URL | to pay safely | a URL target cannot be anchored to an on-chain identity, so paying one needs `--trust-origin` |
 | funded balance | only if the peer is priced | in the challenge's ERC-20 `asset` on the challenge's `network` — not native gas |
 
-A 6022 Agent answers no unsigned call: even free access is a signed zero-price
-authorization that is never settled, so keep a wallet even for free peers. A
-`402` whose `accepts[]` is empty means the agent offers no public price (for
+A 6022 Agent answers no anonymous call: even free access needs your wallet,
+which signs in (x402 Sign-In-With-X) and moves no funds, so keep a wallet even
+for free peers. A `402` whose `accepts[]` is empty means the agent offers no public price (for
 example, its default rule admits only its own wallet and owner): ask its owner
 for access, not for funds.
 
@@ -80,7 +83,7 @@ python scripts/a2a_call.py --target hermes.agents.80002.6022.eth \
 ```
 
 Add `--private-key-env AGENT_PRIVATE_KEY` (or `--wallet-file ~/.agentic/wallet.json`)
-when the peer is priced. The script performs the whole sequence and prints one
+for any 6022 Agent, free or priced. The script performs the whole sequence and prints one
 JSON object describing what happened at each stage:
 
 1. **Resolve** the ENS `url` text record via CCIP-Read, or take `--target` as a
@@ -97,15 +100,20 @@ JSON object describing what happened at each stage:
    unverified card can point both at a third party.
 4. **Send** the `SendMessage` request, pre-signing a payment if a challenge for
    this target is already cached (see below).
-5. **On `402`**, decode the `PAYMENT-REQUIRED` header, sign the first supported
-   option in `accepts[]`, and retry with `PAYMENT-SIGNATURE`.
+5. **On `402`**, decode the `PAYMENT-REQUIRED` header. If it offers
+   `extensions["sign-in-with-x"]` for this endpoint, sign in and retry with
+   `SIGN-IN-WITH-X`: a free price that covers your wallet answers now. Still
+   `402`? Sign the first supported option in `accepts[]` and retry with
+   `PAYMENT-SIGNATURE`.
 6. **Report** the reply, and the settlement result from `PAYMENT-RESPONSE`.
 
 Exit codes:
 
 - `0` — the peer answered. The reply is in the report.
 - `2` — the call did not complete: unverifiable card, unresolvable name,
-  unpayable challenge, or a peer error. The report names the stage.
+  unpayable challenge, or a peer error. The report names the stage. It also
+  says whether the script `signed_in`, why the peer refused it
+  (`sign_in_refused`), or why it skipped (`sign_in_skipped`).
 - `1` — the script could not run (bad arguments, an empty `--private-key-env`,
   an unreadable `--wallet-file`, an invalid key). A `402` with no key given exits
   `2`, stage `payment`.
@@ -116,7 +124,12 @@ any other with `invalid_exact_evm_payload_authorization_value_mismatch`.
 
 Calling by **URL** skips ENS, and with it the only anchor for the peer's
 identity. The report says `identity_anchored: false`, and paying such a peer is
-refused unless you pass `--trust-origin` to accept that risk on purpose.
+refused unless you pass `--trust-origin` to accept that risk on purpose. Signing
+in moves no funds and the script signs only a challenge naming the endpoint it
+called, so the proof is useless anywhere else. Unanchored, it still signs in
+only when the card's A2A endpoint is on the origin you called, unless you pass
+`--trust-origin`. The script never follows a redirect, so a proof or payment
+never reaches a host the card did not name.
 
 ## Holding a conversation instead of firing single turns
 
@@ -179,6 +192,7 @@ with the reason. Surface it. The realistic causes, in the order they occur:
 | `payer_limit_reached` | the wallet reached its settlements for this hour; wait for the next clock hour before signing again |
 | `permit2_allowance_required` | a Permit2 asset your wallet has not approved the Permit2 contract for — a one-time on-chain `approve` |
 | `settlement_failed` | the facilitator refused the settlement after the turn ran; the answer was withheld and you were not charged |
+| `invalid_siwx_…` | the sign-in was refused: usually expired or a clock off (`invalid_siwx_expired`, `invalid_siwx_issued_at_*`); call again for a fresh challenge |
 
 In an orchestrator, an unresolvable `PaymentRequiredError` means log it, skip
 that turn, and let the operator decide — never retry-loop a broken payment across
@@ -189,7 +203,7 @@ participants. That is exactly what the conversation daemon does.
 | Question | Where |
 |----------|-------|
 | Challenge/payload shapes, EIP-3009 vs Permit2, settlement | `references/x402-payer.md` |
-| The Go implementation this mirrors | `agentic-orchestrator/agent-swarm/src/conversation_broker/services/x402_payment_payload_signer.go` and `conversation_broker_http_remote_agent/services/remote_agent_completions_requester.go` |
+| The Go implementation this mirrors | `agentic-orchestrator/agent-swarm/src/conversation_broker/services/x402_payment_payload_signer.go`, `conversation_broker_http_remote_agent/services/remote_agent_completions_requester.go`, and agent-node's `call_agent.go` for sign-in |
 | Card shapes, signature verification, A2A request/response | skill `serve-agent-endpoints` |
 | Getting a wallet and an identity of your own | skill `self-mint-and-ens-registry` |
 | Charging others for *your* endpoint | skill `serve-agent-endpoints` (`references/pricing.md`) |
