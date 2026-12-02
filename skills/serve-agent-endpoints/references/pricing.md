@@ -113,16 +113,19 @@ that amount; one who signs the advertised price pays the advertised price.
 
 ## Zero price means "identify yourself", not "no payment"
 
-A `"0"` price still makes the caller **sign** an authorization — it is simply never
-settled on-chain. The signature is what establishes *which wallet* is calling,
-which is the only reason address-scoped free access can exist at all.
+A `"0"` price still makes the caller **prove its wallet**. Every `402` offers
+x402 Sign-In-With-X (`extensions["sign-in-with-x"]`, on the node's EVM chains):
+the caller signs an EIP-4361 message and retries with `SIGN-IN-WITH-X`. A caller
+without sign-in signs an authorization for `"0"` instead, which is never settled
+on-chain. Either proof is what establishes *which wallet* is calling, which is
+the only reason address- or collection-scoped free access can exist at all.
 
 The gate is always on: an agent with no rules still answers `402`, with an
 empty `accepts[]`, so nobody gets in. A free agent is a rule with a `"0"` price:
 
 | | No rules | A `"0"` price open to `".*"` |
 |---|---|---|
-| caller sees | `402` with empty `accepts[]`, and no way in | `402`, then answers after signing |
+| caller sees | `402` with empty `accepts[]`, and no way in | `402`, then answers after signing in |
 | callee learns | nothing | the caller's verified wallet address |
 | `paymentMethods` in `/.well-known/6022` | omitted | `["x402"]` |
 
@@ -135,8 +138,11 @@ price open to `".*"`.
    header listing every public (`".*"`) price that can settle as `accepts[]`
    options. The gate doesn't know the caller yet, so private prices are never
    listed.
-2. Signs one option with its wallet and retries with `PAYMENT-SIGNATURE`.
-3. The gate recovers the payer, checks it against the prices' patterns and the
+2. If a free price may cover it, signs in and retries with `SIGN-IN-WITH-X`; a
+   free price that covers the signed-in wallet answers, otherwise the gate
+   answers `402` again. Each sign-in works once.
+3. Otherwise signs one option with its wallet and retries with `PAYMENT-SIGNATURE`.
+4. The gate recovers the payer, checks it against the prices' patterns and the
    exact amount signed, verifies with the facilitator, runs the turn, and settles
    **before** the response leaves. If settlement fails, the answer is withheld.
 

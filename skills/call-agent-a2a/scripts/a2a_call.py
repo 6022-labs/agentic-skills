@@ -6,6 +6,8 @@ Mirrors the Go implementation field for field:
       x402_payment_payload_signer.go            (Sign / signEip3009 / signPermit2)
   agentic-orchestrator/agent-swarm/src/conversation_broker_http_remote_agent/
       services/remote_agent_completions_requester.go   (requestWithFreeCallRetry)
+  agentic-agent-node/src/agent_reasoning/use_cases/call_agent.go   (signInWithX)
+  agentic-agent-node/src/common/x402/siwx.go       (Sign-In-With-X wire format)
 
 Prints one JSON report. Exit codes:
     0  the peer answered
@@ -23,16 +25,19 @@ import base64
 import hashlib
 import json
 import os
+import re
 import secrets
 import sys
 import time
 import uuid
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlparse
 
 try:
     import requests
     from eth_account import Account
+    from eth_account.messages import encode_defunct
     from eth_keys import KeyAPI
     from eth_utils import keccak, to_checksum_address
 except ImportError:
@@ -54,11 +59,21 @@ METHOD_PERMIT2 = "permit2"
 PAYMENT_REQUIRED_HEADER = "PAYMENT-REQUIRED"
 PAYMENT_SIGNATURE_HEADER = "PAYMENT-SIGNATURE"
 PAYMENT_RESPONSE_HEADER = "PAYMENT-RESPONSE"
+SIGN_IN_WITH_X_HEADER = "SIGN-IN-WITH-X"
 A2A_VERSION_HEADER = "A2A-Version"
 A2A_VERSION = "1.0"
 
 MAX_DOCUMENT_BYTES = 1024 * 1024
 DEFAULT_CACHE = Path.home() / ".agentic" / "x402-challenges.json"
+
+# Sign-In-With-X, restated from common/x402/siwx.go.
+SIGN_IN_WITH_X_EXTENSION = "sign-in-with-x"
+SIGN_IN_WITH_X_VERSION = "1"
+SIGN_IN_WITH_X_TYPE_EIP191 = "eip191"
+SIGN_IN_WITH_X_NONCE = re.compile(r"^[A-Za-z0-9]{8,64}$")
+SIGN_IN_WITH_X_MAX_LIFETIME_SECONDS = 3600
+SIGN_IN_WITH_X_MAX_STATEMENT = 256
+SIGN_IN_WITH_X_MAX_RESOURCES = 16
 
 # Mirrors the orchestrator's X402PaymentSettings defaults.
 CLOCK_DRIFT_TOLERANCE_SECONDS = 60
@@ -247,10 +262,11 @@ def parse_caip2(network):
     """`eip155:80002` -> 80002. Anything else is unsupported, not guessable."""
     if not isinstance(network, str) or not network.startswith("eip155:"):
         return None
-    try:
-        chain_id = int(network[len("eip155:"):])
-    except ValueError:
+    digits = network[len("eip155:"):]
+    # int() also takes "+1", "1_0" and non-ASCII digits, which Go's ParseUint refuses.
+    if not re.fullmatch(r"[0-9]+", digits):
         return None
+    chain_id = int(digits)
     return chain_id if chain_id > 0 else None
 
 
@@ -409,9 +425,139 @@ def sign_challenge(account, challenge):
 
 def decode_challenge_header(value):
     try:
-        return json.loads(base64.b64decode(value)), None
+        decoded = json.loads(base64.b64decode(value))
     except Exception as exc:  # noqa: BLE001 - malformed header is one outcome
         return None, f"PAYMENT-REQUIRED header is not valid base64 JSON: {exc}"
+    if not isinstance(decoded, dict):
+        return None, "PAYMENT-REQUIRED header is not a JSON object"
+    return decoded, None
+
+
+def payment_terms(challenge):
+    """The challenge without its sign-in offer and refusal reason, which change on every 402."""
+    return {k: v for k, v in challenge.items() if k not in ("extensions", "error")}
+
+
+# --------------------------------------------------------------------------
+# Sign-In-With-X
+# --------------------------------------------------------------------------
+
+SIGN_IN_WITH_X_FIELDS = ("domain", "uri", "version", "nonce", "issuedAt", "expirationTime",
+                         "statement", "notBefore", "requestId", "resources")
+RFC3339 = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$")
+ABSOLUTE_URI = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:[^\s\x00-\x1f\x7f]+$")
+
+
+def url_origin(url):
+    """scheme://host:port with the default port spelled out, or None when it has credentials or no host."""
+    parsed = urlparse(url)
+    if parsed.username or parsed.password or not parsed.hostname:
+        return None
+    scheme = parsed.scheme.lower()
+    port = parsed.port or {"http": 80, "https": 443}.get(scheme)
+    return f"{scheme}://{parsed.hostname.lower()}:{port}"
+
+
+def parse_rfc3339(value):
+    """A timezone-aware datetime for a strict RFC 3339 string, as Go's time.RFC3339 reads it, else None."""
+    if not isinstance(value, str) or not RFC3339.match(value):
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def sign_in_info_error(info, a2a_url):
+    """Why info must not be signed, or None. Refuses anything but plain EIP-4361 for this endpoint."""
+    try:
+        return _sign_in_info_error(info, a2a_url)
+    except (TypeError, ValueError, AttributeError) as exc:
+        return f"malformed info ({type(exc).__name__})"
+
+
+def _sign_in_info_error(info, a2a_url):
+    if not isinstance(info, dict):
+        return "no info"
+    resources = info.get("resources") or []
+    if not isinstance(resources, list):
+        return "resources is not a list"
+    fields = [info.get(k) or "" for k in SIGN_IN_WITH_X_FIELDS if k != "resources"] + resources
+    if any(not isinstance(f, str) for f in fields):
+        return "a field is not a string"
+    if any("\r" in f or "\n" in f for f in fields):
+        return "a field holds a line break"
+    # A peer may only ask for a sign-in to itself, so no peer can relay another's challenge.
+    endpoint_origin = url_origin(a2a_url)
+    if endpoint_origin is None:
+        return "the called endpoint has credentials or no host"
+    if info.get("domain", "").lower() != urlparse(a2a_url).netloc.lower():
+        return "domain is not the called endpoint's host"
+    if url_origin(info.get("uri", "")) != endpoint_origin:
+        return "uri is not on the called endpoint's origin"
+    if info.get("version") != SIGN_IN_WITH_X_VERSION:
+        return "version is not 1"
+    if not SIGN_IN_WITH_X_NONCE.match(info.get("nonce", "")):
+        return "nonce is not 8 to 64 alphanumerics"
+    # Go caps bytes, not characters.
+    if len(info.get("statement", "").encode()) > SIGN_IN_WITH_X_MAX_STATEMENT or len(resources) > SIGN_IN_WITH_X_MAX_RESOURCES:
+        return "statement or resources are too long"
+    issued_at, expires_at = parse_rfc3339(info.get("issuedAt")), parse_rfc3339(info.get("expirationTime"))
+    if issued_at is None or expires_at is None:
+        return "issuedAt or expirationTime is missing or not RFC 3339"
+    lifetime = (expires_at - issued_at).total_seconds()
+    if lifetime <= 0 or lifetime > SIGN_IN_WITH_X_MAX_LIFETIME_SECONDS:
+        return "validity is empty or longer than an hour"
+    if info.get("notBefore") and parse_rfc3339(info["notBefore"]) is None:
+        return "notBefore is not RFC 3339"
+    if any(not ABSOLUTE_URI.match(r) for r in resources):
+        return "a resource is not an absolute URI"
+    return None
+
+
+def sign_in_message(info, address, chain_id):
+    """The EIP-4361 text an eip191 proof signs, line for line with BuildSignInWithXMessage."""
+    lines = [f"{info['domain']} wants you to sign in with your Ethereum account:", address, ""]
+    if info.get("statement"):
+        lines.append(info["statement"])
+    lines += ["", f"URI: {info['uri']}", f"Version: {info['version']}", f"Chain ID: {chain_id}",
+              f"Nonce: {info['nonce']}", f"Issued At: {info['issuedAt']}"]
+    if info.get("expirationTime"):
+        lines.append(f"Expiration Time: {info['expirationTime']}")
+    if info.get("notBefore"):
+        lines.append(f"Not Before: {info['notBefore']}")
+    if info.get("requestId"):
+        lines.append(f"Request ID: {info['requestId']}")
+    if info.get("resources"):
+        lines.append("Resources:")
+        lines += [f"- {r}" for r in info["resources"]]
+    return "\n".join(lines)
+
+
+def sign_in(account, challenge, a2a_url):
+    """Answer the 402's sign-in offer. Returns (header, chain, reason_skipped)."""
+    offer = (challenge.get("extensions") or {}).get(SIGN_IN_WITH_X_EXTENSION)
+    if not isinstance(offer, dict):
+        return None, None, "the peer offers no sign-in"
+    info = offer.get("info")
+    reason = sign_in_info_error(info, a2a_url)
+    if reason:
+        return None, None, f"sign-in offer refused: {reason}"
+    for chain in offer.get("supportedChains") or []:
+        if not isinstance(chain, dict) or chain.get("type") != SIGN_IN_WITH_X_TYPE_EIP191:
+            continue
+        chain_id = parse_caip2(chain.get("chainId"))
+        if chain_id is None:
+            continue
+        message = sign_in_message(info, account.address, chain_id)
+        signed = Account.sign_message(encode_defunct(text=message), account.key)
+        # Only the known fields are echoed: the header carries nothing the message did not bind.
+        proof = {k: info[k] for k in SIGN_IN_WITH_X_FIELDS if info.get(k)}
+        proof.update(address=account.address, chainId=chain["chainId"], type=chain["type"],
+                     signature="0x" + signed.signature.hex().removeprefix("0x"))
+        header = base64.b64encode(json.dumps(proof).encode()).decode("ascii")
+        return header, chain["chainId"], None
+    return None, None, "the peer offers no eip155 chain with eip191"
 
 
 # --------------------------------------------------------------------------
@@ -440,7 +586,7 @@ def store_cache(path, key, challenge):
 # the call
 # --------------------------------------------------------------------------
 
-def send_message(url, message, timeout, payment_header=None, context_id=None):
+def send_message(url, message, timeout, payment_header=None, context_id=None, sign_in_header=None):
     turn = {
         "messageId": str(uuid.uuid4()),
         "role": "ROLE_USER",
@@ -460,8 +606,11 @@ def send_message(url, message, timeout, payment_header=None, context_id=None):
     headers = {"Content-Type": "application/json", A2A_VERSION_HEADER: A2A_VERSION}
     if payment_header:
         headers[PAYMENT_SIGNATURE_HEADER] = payment_header
+    if sign_in_header:
+        headers[SIGN_IN_WITH_X_HEADER] = sign_in_header
     try:
-        return requests.post(url, json=body, headers=headers, timeout=timeout), None
+        # A redirect would carry PAYMENT-SIGNATURE or SIGN-IN-WITH-X to a host the card never named.
+        return requests.post(url, json=body, headers=headers, timeout=timeout, allow_redirects=False), None
     except requests.RequestException as exc:
         return None, f"request failed: {exc}"
 
@@ -635,10 +784,35 @@ def main():
     if response.status_code == 402:
         if not account:
             return fail("payment",
-                        "peer requires payment (402) but no wallet key was provided; "
+                        "peer requires a wallet (402) but no wallet key was provided; "
                         "pass --private-key-env or --wallet-file",
                         a2a_url=a2a_url)
 
+        offer, error = decode_challenge_header(response.headers.get(PAYMENT_REQUIRED_HEADER, ""))
+        if error:
+            return fail("payment", error, **report)
+
+        # Signing in moves no funds and binds the endpoint's origin. Unanchored, that endpoint comes
+        # from a card an impostor could write, so it must at least be on the origin the caller named.
+        if agent_address is None and not args.trust_origin and url_origin(a2a_url) != url_origin(origin):
+            sign_in_header, chain = None, None
+            skipped = "the unanchored card points the A2A endpoint off the called origin; pass --trust-origin"
+        else:
+            sign_in_header, chain, skipped = sign_in(account, offer, a2a_url)
+        if sign_in_header:
+            response, error = send_message(a2a_url, args.message, args.timeout, context_id=args.context_id,
+                                           sign_in_header=sign_in_header)
+            if error:
+                return fail("sign_in", error, **report)
+            if response.status_code == 402:
+                refused, _ = decode_challenge_header(response.headers.get(PAYMENT_REQUIRED_HEADER, ""))
+                report["sign_in_refused"] = (refused or {}).get("error") or "no free price covers this wallet"
+            elif response.status_code == 200:
+                report["signed_in"] = {"address": account.address, "chainId": chain}
+        else:
+            report["sign_in_skipped"] = skipped
+
+    if response.status_code == 402:
         # Paying is the point of no return, so it is the one step that insists on
         # a chain anchor: without it the signatures prove only that the documents
         # are self-consistent, which an impostor's are too.
@@ -647,27 +821,27 @@ def main():
                         "refusing to pay a peer whose identity is not anchored on-chain — "
                         "call it by its ENS name so addr() can be resolved, or pass "
                         "--trust-origin to accept the risk deliberately",
-                        a2a_url=a2a_url)
+                        **report)
 
         challenge, error = decode_challenge_header(response.headers.get(PAYMENT_REQUIRED_HEADER, ""))
         if error:
-            return fail("payment", error, a2a_url=a2a_url)
+            return fail("payment", error, **report)
 
         # Re-signing the same challenge changes only nonce and expiry, so it is
         # refused the same way; retrying only hides the cause.
-        if presigned_header and challenge == cached:
+        if presigned_header and payment_terms(challenge) == payment_terms(cached):
             return fail("payment",
                         "the pre-signed payment was rejected and the peer returned the same "
                         "challenge — retrying would fail identically. Check that a proxy is not "
                         "stripping PAYMENT-SIGNATURE, and that the wallet holds the challenge's asset.",
-                        a2a_url=a2a_url, challenge=challenge)
+                        challenge=challenge, **report)
 
         if not args.no_cache:
-            store_cache(args.cache_file, cache_key, challenge)
+            store_cache(args.cache_file, cache_key, payment_terms(challenge))
 
         payment_header, option, error = sign_challenge(account, challenge)
         if error:
-            return fail("payment", error, a2a_url=a2a_url, challenge=challenge)
+            return fail("payment", error, challenge=challenge, **report)
         report["paid"] = {
             "network": option["network"],
             "asset": option["asset"],
@@ -680,7 +854,7 @@ def main():
         response, error = send_message(a2a_url, args.message, args.timeout, payment_header,
                                        context_id=args.context_id)
         if error:
-            return fail("retry", error, a2a_url=a2a_url)
+            return fail("retry", error, **report)
 
     # 6. report ----------------------------------------------------------
     # Only a served 200 is settled; every other outcome leaves the payer uncharged.

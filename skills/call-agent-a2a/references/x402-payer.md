@@ -1,10 +1,10 @@
-# x402 as the payer — challenge, signature, settlement
+# x402 as the payer — challenge, sign-in, signature, settlement
 
 Read this to understand what `scripts/a2a_call.py` produced, or to debug a
 rejection. Do not reimplement the signing from it — the digest depends on details
 that are invisible in a JSON dump.
 
-Wire types: `agentic-agent-node/src/common/x402/`. Signer:
+Wire types: `agentic-agent-node/src/common/x402/` (`siwx.go` for sign-in). Signer:
 `agentic-orchestrator/agent-swarm/src/conversation_broker/services/x402_payment_payload_signer.go`.
 
 ## Headers
@@ -13,6 +13,7 @@ Wire types: `agentic-agent-node/src/common/x402/`. Signer:
 |--------|-----------|----------|
 | `PAYMENT-REQUIRED` | callee → caller, on 402 | base64 (**standard**, not url-safe) JSON of the challenge |
 | `PAYMENT-SIGNATURE` | caller → callee | base64 JSON of the signed payload |
+| `SIGN-IN-WITH-X` | caller → callee | base64 JSON of the sign-in proof |
 | `PAYMENT-RESPONSE` | callee → caller, on success | base64 JSON of the facilitator's settle result |
 
 The challenge is also the 402 response body, but the header is what the Go client
@@ -32,10 +33,18 @@ forever with no diagnostic — the single most common x402 failure in the field.
       "amount": "10000",
       "asset": "0x41E9…",
       "payTo": "0xf39F…",
-      "maxTimeoutSeconds": 60,
+      "maxTimeoutSeconds": 390,
       "extra": { "assetTransferMethod": "eip3009", "name": "USDC", "version": "2" }
     }
   ],
+  "extensions": {
+    "sign-in-with-x": {                          // offered on every 402; see "Free access: sign in"
+      "info": { "domain": "agent.example.com", "uri": "https://agent.example.com/api/a2a",
+                "version": "1", "nonce": "…", "issuedAt": "…", "expirationTime": "…",
+                "statement": "Sign in to call this agent" },
+      "supportedChains": [{ "chainId": "eip155:80002", "type": "eip191" }]
+    }
+  },
   "error": "no_matching_payment_requirements"
 }
 ```
@@ -129,7 +138,9 @@ eth-account output work unchanged.
 
 ## What the callee does with it
 
-1. Decodes the header and rejects anything that is not x402 v2.
+1. Decodes the header and rejects anything that is not x402 v2. A
+   `SIGN-IN-WITH-X` proof is checked first; a valid one names the caller, and a
+   free price that covers it answers with no payment.
 2. Matches the payload against its own rules by `accepted.network` and `payTo`. Candidates
    can share those but differ in asset — and asset determines the EIP-712 domain
    — so it recovers the signer **once per candidate** rather than guessing.
@@ -141,18 +152,47 @@ eth-account output work unchanged.
    signature, so it can be retried as is. A settlement the facilitator refuses
    withholds the answer and returns `402` `settlement_failed`.
 
-## Zero-price rules
+## Free access: sign in
 
-A rule priced `"0"` is free but still **signed**: the caller signs an
-authorization for zero and it is never settled on-chain. The signature is not
-payment, it is *identification* — it is what establishes which wallet is calling,
-so free access can be scoped to specific addresses via `addressPatterns`.
+A price of `"0"` moves no funds, but the callee still needs to know **which
+wallet** calls, so free access can be scoped to addresses (`addressPatterns`)
+or collections. Every `402` offers x402
+[Sign-In-With-X](https://docs.x402.org/extensions/sign-in-with-x) under
+`extensions["sign-in-with-x"]` (when the agent has an EVM chain configured):
 
-This is the only path the orchestrator currently exercises: its
-`signFreeCallHeader` calls the signer with amount `"0"`. Paying a non-zero price
-uses the identical signer with the option's `amount`, which is what
-`scripts/a2a_call.py` signs — always, with no override, since the callee settles
-only an amount equal to its price and refuses any other.
+1. Check `info` names the endpoint you called (`domain` is its host, `uri` is on
+   its origin) and is plain EIP-4361: no line breaks, `version` `"1"`, an 8–64
+   alphanumeric `nonce`, RFC 3339 times, at most an hour of validity. Anything
+   else is a peer trying to make you sign something else; skip it.
+2. Take the first `supportedChains` entry with `type: "eip191"` and an
+   `eip155:<id>` `chainId`.
+3. Build the EIP-4361 message from `info`, your checksummed address and that
+   numeric chain id, and sign it with `personal_sign` (EIP-191).
+4. Send the same request with `SIGN-IN-WITH-X`: base64 (standard) JSON of every
+   `info` field, unchanged, plus `address`, `chainId`, `type` and `signature`.
+
+```jsonc
+{
+  "domain": "agent.example.com", "uri": "https://agent.example.com/api/a2a",
+  "version": "1", "nonce": "…", "issuedAt": "…", "expirationTime": "…",
+  "statement": "Sign in to call this agent",
+  "address": "0xYourWallet", "chainId": "eip155:80002", "type": "eip191",
+  "signature": "0x…"
+}
+```
+
+A free price that covers your wallet then answers. A sign-in only identifies
+you: if no free price covers you, the callee answers `402` again and you pay as
+below. Each sign-in works once (`payment_signature_already_used` on a replay)
+and lasts 5 minutes by default.
+
+The callee issues the nonce itself and checks its own seal on it, so a proof for
+another agent, or an `info` you edited, is refused. Older 6022 Agents offer no
+sign-in: for them, free access is a signed authorization for `"0"`, never
+settled, which is what the orchestrator's `signFreeCallHeader` still does.
+Paying a non-zero price uses the same signer with the option's `amount`, which
+is what `scripts/a2a_call.py` signs — always, with no override, since the callee
+settles only an amount equal to its price and refuses any other.
 
 ## Refusal reasons
 
@@ -172,6 +212,11 @@ The callee re-issues a 402 whose `error` names the cause:
 | `insufficient_funds` | from the facilitator: your wallet holds less of the asset than the amount |
 | `permit2_allowance_required` | from the facilitator: your wallet has not approved Permit2 for this asset and amount |
 | `settlement_failed` | settlement failed after the turn ran; the answer is withheld and nothing was charged |
+| `invalid_siwx_expired`, `invalid_siwx_issued_at_too_old`, `invalid_siwx_issued_at_in_future`, `invalid_siwx_not_yet_valid` | the sign-in is outside its validity: too slow, or a clock off; call again for a fresh challenge |
+| `invalid_siwx_nonce` | the proof answers no challenge this agent issued, or its `info` was edited |
+| `invalid_siwx_domain_mismatch`, `invalid_siwx_uri_mismatch` | the proof was signed for another agent or route |
+| `invalid_siwx_signature`, `invalid_siwx_malformed_signature` | the signature does not recover to `address`, or the header is not base64 JSON |
+| `invalid_siwx_unsupported_chain`, `invalid_siwx_chain_id` | only `eip155` chains signed with `eip191` are accepted |
 
 A second identical challenge after a correctly-signed retry is not a reason to
 try again — the inputs are unchanged, so the output will be too. Surface it.
