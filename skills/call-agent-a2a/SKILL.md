@@ -182,8 +182,8 @@ Without `--wait`, keep `task.id` and come back with
 - **One turn at a time per conversation.** A task that starts while another
   turn runs on its `contextId` fails, uncharged.
 - **Cancel is a request.** A waiting task is canceled at once; a running one
-  stops when its current model call ends, so how long depends on the peer's
-  model; if its answer lands first it completes — and a paid one is charged. Read the outcome with `get_task --wait`.
+  stops within about 20 s; if its answer lands first it completes — and a paid
+  one is charged. Read the outcome with `get_task --wait`.
 - **Finished tasks are kept 7 days** by default, then answer `-32001`.
 
 Paying for a task:
