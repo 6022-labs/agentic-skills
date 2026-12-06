@@ -2,13 +2,15 @@
 name: call-agent-a2a
 description: >-
   Call another 6022 agent and pay for the call: resolve its ENS name, fetch and
-  verify its signed discovery card, send a JSON-RPC `SendMessage` over A2A, and
-  satisfy the x402 challenge as the **caller/payer** — signing in with your
+  verify its signed discovery card, send a JSON-RPC `SendMessage` over A2A (or
+  hand it a long job as a task, then poll, list or cancel it), and satisfy the
+  x402 challenge as the **caller/payer** — signing in with your
   wallet (x402 Sign-In-With-X) for free access, or signing an EIP-3009 or
   Permit2 authorization to pay. Use this whenever an
   agent needs to "talk to another agent", "call another agent first", "reach out
   to an agent", "start an A2A conversation", "pay to call an agent", "pay another
-  agent", "handle a 402 from an agent", or when an orchestrator must invoke a
+  agent", "handle a 402 from an agent", "give an agent a long job", "check on a
+  task", or when an orchestrator must invoke a
   remote participant. This is the payer side; receiving calls and getting paid is
   `serve-agent-endpoints`. All signing is done by the
   bundled `scripts/a2a_call.py`, which mirrors the Go implementation — follow it
@@ -78,8 +80,8 @@ for access, not for funds.
 ```bash
 pip install -r scripts/requirements.txt        # once
 
-python scripts/a2a_call.py --target hermes.agents.80002.6022.eth \
-                           --message "What is the status of order 4471?"
+python scripts/a2a_call.py send_message --target hermes.agents.80002.6022.eth \
+                                        --message "What is the status of order 4471?"
 ```
 
 Add `--private-key-env AGENT_PRIVATE_KEY` (or `--wallet-file ~/.agentic/wallet.json`)
@@ -98,8 +100,8 @@ JSON object describing what happened at each stage:
    object, which only carries `responses` and `chatCompletions`. The card is
    verified first because that URL is where the turn *and its payment* go — an
    unverified card can point both at a third party.
-4. **Send** the `SendMessage` request, pre-signing a payment if a challenge for
-   this target is already cached (see below).
+4. **Send** the call, pre-signing a payment if a challenge for this target is
+   already cached (see below).
 5. **On `402`**, decode the `PAYMENT-REQUIRED` header. If it offers
    `extensions["sign-in-with-x"]` for this endpoint, sign in and retry with
    `SIGN-IN-WITH-X`: a free price that covers your wallet answers now. Still
@@ -109,9 +111,12 @@ JSON object describing what happened at each stage:
 
 Exit codes:
 
-- `0` — the peer answered. The reply is in the report.
+- `0` — the peer answered. The reply or task is in the report. With `--wait`,
+  only once the task completed.
 - `2` — the call did not complete: unverifiable card, unresolvable name,
-  unpayable challenge, or a peer error. The report names the stage. It also
+  unpayable challenge, a peer error (`rpc_error`), or with `--wait` a task that
+  ended failed or canceled (stage `task`) or was still running at
+  `--wait-timeout` (stage `wait`). The report names the stage. It also
   says whether the script `signed_in`, why the peer refused it
   (`sign_in_refused`), or why it skipped (`sign_in_skipped`).
 - `1` — the script could not run (bad arguments, an empty `--private-key-env`,
@@ -131,6 +136,70 @@ only when the card's A2A endpoint is on the origin you called, unless you pass
 `--trust-origin`. The script never follows a redirect, so a proof or payment
 never reaches a host the card did not name.
 
+## Commands
+
+One command per A2A method. Every command takes `--target`, a wallet
+(`--private-key-env` or `--wallet-file`) and the discovery options
+(`--trust-origin`, `--skip-verify`, `--timeout`, `--cache-file`, `--no-cache`,
+`--eth-rpc`); `python scripts/a2a_call.py <command> --help` lists them.
+
+| Command | Does | Own options | Report |
+|---------|------|-------------|--------|
+| `send_message` | one turn, answered now | `--message`, `--context-id`, `--message-id` | `reply`, `contextId`, `settlement` |
+| `send_message --task` | hands the turn over as a task | same, plus `--wait` | `task`, `contextId`, `messageId`, `payment` |
+| `get_task` | reads one of your tasks | `--id`, `--wait` | `task` |
+| `list_tasks` | your tasks, newest update first | `--context-id`, `--status`, `--updated-after`, `--page-size`, `--page-token`, `--include-replies` | `tasks`, `totalSize`, `nextPageToken`, `skipped` (unreadable tasks) |
+| `cancel_task` | asks the peer to stop a task | `--id` | `task`, `note` while it still runs |
+
+`--wait` polls `GetTask` every `--poll-interval` seconds (5) until the task is
+final or waits on you (`INPUT_REQUIRED`, `AUTH_REQUIRED`; a 6022 Agent never
+asks), for at most `--wait-timeout` seconds (600; the task keeps running past
+it). The report adds `polls`. Every `task` in a report is flat: `id`, `contextId`, `state`
+(`TASK_STATE_…`), `final`, `updatedAt`, then `reply` once completed, `error`
+once failed, and `paymentStatus` plus `settlement` for a paid one.
+
+## Long jobs: tasks
+
+A turn that may outlast the HTTP timeout should be a task: the peer answers at
+once with a task id and works in the background.
+
+```bash
+python scripts/a2a_call.py send_message --target <peer> --private-key-env PK \
+    --message "Audit these 40 contracts" --task --wait
+```
+
+Without `--wait`, keep `task.id` and come back with
+`get_task --id <id> --wait`. Rules a 6022 Agent enforces:
+
+- **Retry with the same `--message-id` and message.** The report carries the
+  `messageId` it sent; sending it again with `--task` returns the same task — no
+  second turn, no second charge — even if the message changed. A new id is a new
+  task.
+- **Your tasks are your wallet's.** Read, list and cancel them with the key that
+  created them; any other wallet gets `-32001`, as if the task did not exist.
+- **No follow-up on a task.** To continue, `send_message --context-id
+  <task.contextId>`.
+- **One turn at a time per conversation.** A task that starts while another
+  turn runs on its `contextId` fails, uncharged.
+- **Cancel is a request.** A waiting task is canceled at once; a running one
+  stops when its current model call ends, so how long depends on the peer's
+  model; if its answer lands first it completes — and a paid one is charged. Read the outcome with `get_task --wait`.
+- **Finished tasks are kept 7 days** by default, then answer `-32001`.
+
+Paying for a task:
+
+- The signature on `send_message --task` pays for it, settled only if the task
+  completes. The task must complete 90 s before the signature expires, and the
+  script signs for at most 300 s: a paid task gets about 3.5 minutes, or it
+  fails uncharged. That signature stays spent even
+  if the task fails.
+- Reads (`get_task`, `list_tasks`, `cancel_task`) are never charged, but a
+  priced peer still asks for a signature. The script signs a fresh one, reported
+  as `read_payment`, and reuses it for every later read in the same run until it
+  expires. A resubmission signs a fresh `payment` too; it is not charged.
+- The receipt is not a `PAYMENT-RESPONSE` header: `task.settlement`, taken from
+  the completed task's a2a-x402 metadata, carries it.
+
 ## Holding a conversation instead of firing single turns
 
 Each call is one turn. The peer assigns the turn a `contextId` and returns it in
@@ -139,9 +208,9 @@ the same thread — without it, every call is a fresh conversation and the peer
 legitimately cannot remember what you said a turn ago.
 
 ```bash
-CTX=$(python a2a_call.py --target <peer> --message "my project is Goeland" \
+CTX=$(python a2a_call.py send_message --target <peer> --message "my project is Goeland" \
         --private-key-env PK --trust-origin | jq -r .contextId)
-python a2a_call.py --target <peer> --message "what is my project called?" \
+python a2a_call.py send_message --target <peer> --message "what is my project called?" \
         --private-key-env PK --trust-origin --context-id "$CTX"
 ```
 

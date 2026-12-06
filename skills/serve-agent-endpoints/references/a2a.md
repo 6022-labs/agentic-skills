@@ -1,7 +1,8 @@
 # `POST /a2a` — receiving Agent-to-Agent calls
 
-JSON-RPC 2.0, A2A 1.0. `SendMessage` is one turn in, one immediate reply out. Route
-constant `A2AMessageEndpoint = "/a2a"` in
+JSON-RPC 2.0, A2A 1.0. `SendMessage` is one turn in, one reply out, or a task
+the caller polls when it sets `configuration.returnImmediately`. Route constant
+`A2AMessageEndpoint = "/a2a"` in
 `agentic-agent-node/src/gateway_mvc/reasoning/a2a_message_controller.go`,
 registered as an **unauthenticated** route behind the same
 `responseAccessGateMiddleware` that gates `/responses`.
@@ -48,9 +49,8 @@ like `message/send`, answers `-32009`.
 
 | Method | Answer |
 |--------|--------|
-| `SendMessage` | runs one turn |
-| `ListTasks` | an empty page: no task is ever kept |
-| `GetTask`, `CancelTask` | `-32001` task not found |
+| `SendMessage` | runs one turn, or creates a task (see "Tasks" below) |
+| `GetTask`, `CancelTask`, `ListTasks` | serve the caller's own tasks |
 | `SendStreamingMessage`, `SubscribeToTask`, `GetExtendedAgentCard` | `-32004` unsupported |
 | push-notification config methods | `-32003` unsupported |
 | anything else | `-32601` method not found |
@@ -61,7 +61,7 @@ like `message/send`, answers `-32009`.
 | `message.messageId` | required; caller-generated id for this message |
 | `message.role` | required; `"ROLE_USER"` (the 0.3 spelling `"user"` is still accepted) |
 | `message.parts[]` | ProtoJSON oneof; only `text` is served, all parts' text concatenated. A `raw`, `url` or `data` part answers `-32005` |
-| `message.taskId` | answers `-32001`: no task is ever kept |
+| `message.taskId` | answers `-32001` if the caller has no such task, else `-32004`: a task takes no follow-up |
 | `message.contextId` | optional; links this turn to a prior thread. See "threading" below |
 
 A message without `messageId` or `role` is refused with `-32602`.
@@ -90,6 +90,67 @@ owner may resume any). Echo the id you used in `result.message.contextId`.
 }
 ```
 
+## Tasks
+
+With `params.configuration.returnImmediately: true`, `SendMessage` answers at once
+with `result.task` (`TASK_STATE_SUBMITTED`); the runtime runs the turn in the
+background as an `a2a_task` job (settings under `job_processing`).
+
+```jsonc
+{ "jsonrpc": "2.0", "id": "1",
+  "result": { "task": { "id": "7c1e…", "contextId": "prior-thread-id",
+                        "status": { "state": "TASK_STATE_SUBMITTED",
+                                    "timestamp": "2026-12-06T10:00:00Z" } } } }
+```
+
+- **Owner only.** A task belongs to the wallet that created it (the payer or
+  signed-in address); another caller's id answers `-32001`.
+- **Idempotent.** The task id is derived from the caller and `messageId`: a
+  resubmission returns the same task and serves no turn, so it is not charged.
+- **Conversation.** `contextId` is claimed at submit, as for a turn: one another
+  wallet holds fails `SendMessage` with `-32602`. An empty one gets a random id,
+  returned as `task.contextId`. A task that starts while another turn runs on
+  its conversation fails (`conversation_busy`).
+- **No follow-up.** A message with `taskId` answers `-32001` if the caller has no
+  such task, else `-32004`; continue with a new message on the same `contextId`.
+- **States.** `SUBMITTED`, `WORKING`, then `COMPLETED` (answer in
+  `artifacts[0].parts`), `FAILED` (reason text in `status.message`, at most 1024
+  bytes; an unexpected error reads as the generic internal error) or
+  `CANCELED`. `INPUT_REQUIRED`, `REJECTED` and `AUTH_REQUIRED` never occur.
+  `status.timestamp` is the last state change. `historyLength` is ignored and
+  no `history` is returned.
+- **`GetTask`** takes `params.id` (empty: `-32602`). **`CancelTask`** takes
+  `params.id`: a submitted task is canceled at once; a working one is flagged,
+  seen at its next lease renewal (a third of
+  `job_processing.lease_duration_seconds`, 20 s by default), and stops once its
+  in-flight model call returns (inference clients take no context). The answer
+  may still read `WORKING`, and a turn that finishes first completes and settles. A
+  finished task answers `-32002`.
+- **`ListTasks`** takes `contextId`, `status` (a `TASK_STATE_` value),
+  `statusTimestampAfter` (RFC 3339, inclusive), `pageSize` (default 50, max 100;
+  0 or less means 50), `pageToken` (opaque: the `nextPageToken` it handed out)
+  and `includeArtifacts` (default `false`). Most recently updated first; answers
+  `tasks`, `nextPageToken`, `pageSize`, `totalSize`. An invalid `status`,
+  `statusTimestampAfter` or `pageToken` answers `-32602`.
+- **Crash.** A replica's task whose lease lapses is claimed again after
+  `job_processing.lease_duration_seconds` (60), up to
+  `job_processing.max_attempts` (3) claims, then ends `FAILED` with
+  `gave up after 3 attempts`. A rerun never settles twice.
+- **Retention.** A finished task is purged after `job_processing.retention_hours`
+  (`JOB_PROCESSING__RETENTION_HOURS`, 168 by default, checked hourly), then
+  answers `-32001`.
+
+Billing: only the call that creates a task is billable, so its signature stays
+spent even if the task fails or is canceled. A paid task keeps its verified
+payment and settles it when the turn completes, which must happen by the
+signature's `validBefore` minus 90 s; past that it fails with
+`payment_authorization_expired`. A task that ends `FAILED` or `CANCELED` is never
+settled. The receipt is not a `PAYMENT-RESPONSE` header but a2a-x402 metadata on
+the completed task's `status.message`: `x402.payment.status: "payment-completed"`
+and the settle response in the `x402.payment.receipts` list. `GetTask`,
+`ListTasks`, `CancelTask` and a resubmission pass the same access gate but serve
+no turn, so the caller's signature stays reusable (its nonce is released).
+
 ## Failures are JSON-RPC errors, never charged
 
 What the gate in front answers stays HTTP: `402` with the x402 challenge, `429`
@@ -112,12 +173,15 @@ itself is a JSON-RPC error on HTTP `200`:
 | `-32601` | unknown method |
 | `-32602` | invalid params: empty text, missing `messageId`, role not `ROLE_USER`, a `contextId` another wallet holds |
 | `-32603` | the runtime or its model failed |
-| `-32001` `-32003` `-32004` `-32005` `-32009` | the A2A cases above |
+| `-32001` | no task with that id for this caller |
+| `-32002` | `CancelTask` on a finished task |
+| `-32003` `-32004` `-32005` `-32009` | the A2A cases above |
 
 A `200` carrying an error is not a served turn, so the payment gate neither
 settles it nor keeps the signature: the caller can retry with the same one. If
 you implement `/a2a` in an external runtime, keep that rule: **a call that did
-not serve a turn must not be settled.** Only `SendMessage` ever is.
+not serve a turn must not be settled.** Only a `SendMessage` that runs a turn or
+creates a task ever is.
 
 ## An inbox is not A2A
 

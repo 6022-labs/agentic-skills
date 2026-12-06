@@ -43,9 +43,9 @@ non-omitempty — an absent `skills` or `capabilities` makes the card invalid to
 standard A2A clients even though 6022's own verifier might tolerate it.
 
 `capabilities.streaming` and `capabilities.pushNotifications` are both `false` on
-a stock agent-node: `/a2a` is one request, one immediate reply. Advertise `true`
-only if the runtime genuinely implements the corresponding A2A method — a caller
-will use it.
+a stock agent-node: `/a2a` answers at once or with a task the caller polls.
+Advertise `true` only if the runtime genuinely implements the corresponding A2A
+method — a caller will use it.
 
 `supportedInterfaces[].url` is absolute, built as `RUNTIME_URL + PUBLIC_PREFIX +
 "/a2a"`. On the default nginx layout that is `https://<origin>/api/a2a`, while

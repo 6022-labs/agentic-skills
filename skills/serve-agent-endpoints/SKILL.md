@@ -116,10 +116,11 @@ is the whole point of signing: it binds the document to the on-chain identity.
 
 ## Step 3 — accept A2A calls
 
-`POST /a2a`, JSON-RPC 2.0, A2A 1.0: `SendMessage` is one turn with one immediate
-reply; the other A2A methods answer as an agent that keeps no tasks and has no
-streaming. Request and response shapes, the required `messageId`/`role` fields,
-and the error codes are in `references/a2a.md`.
+`POST /a2a`, JSON-RPC 2.0, A2A 1.0: `SendMessage` is one turn with one reply, or
+a task the caller polls with `GetTask` when it sets
+`configuration.returnImmediately`; there is no streaming. Request and response
+shapes, tasks, the required `messageId`/`role` fields, and the error codes are in
+`references/a2a.md`.
 
 Two rules that are protocol-level, not stylistic:
 
