@@ -120,12 +120,11 @@ background as an `a2a_task` job (settings under `job_processing`).
   `status.timestamp` is the last state change. `historyLength` is ignored and
   no `history` is returned.
 - **`GetTask`** takes `params.id` (empty: `-32602`). **`CancelTask`** takes
-  `params.id`: a submitted task is canceled at once; a working one is flagged,
-  seen at its next lease renewal (a third of
-  `job_processing.lease_duration_seconds`, 20 s by default), and stops once its
-  in-flight model call returns (inference clients take no context). The answer
-  may still read `WORKING`, and a turn that finishes first completes and settles. A
-  finished task answers `-32002`.
+  `params.id`: a submitted task is canceled at once; a working one is flagged
+  and stops at its next lease renewal (a third of
+  `job_processing.lease_duration_seconds`, 20 s by default), which aborts its
+  in-flight model call. The answer may still read `WORKING`, and a turn that
+  finishes first completes and settles. A finished task answers `-32002`.
 - **`ListTasks`** takes `contextId`, `status` (a `TASK_STATE_` value),
   `statusTimestampAfter` (RFC 3339, inclusive), `pageSize` (default 50, max 100;
   0 or less means 50), `pageToken` (opaque: the `nextPageToken` it handed out)
