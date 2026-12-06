@@ -9,15 +9,19 @@ Mirrors the Go implementation field for field:
   agentic-agent-node/src/agent_reasoning/use_cases/call_agent.go   (signInWithX)
   agentic-agent-node/src/common/x402/siwx.go       (Sign-In-With-X wire format)
 
-Prints one JSON report. Exit codes:
-    0  the peer answered
-    2  the call did not complete (the report names the stage)
+One command per A2A method; each prints one JSON report. Exit codes:
+    0  the peer answered (with --wait: the task completed)
+    2  the call did not complete, or a waited task failed or was canceled
+       (the report names the stage)
     1  the script could not run (bad arguments, unusable key)
 
 Usage:
-    python a2a_call.py --target hermes.agents.80002.6022.eth --message "hello"
-    python a2a_call.py --target https://agent.example.com --message "hello" \\
-                       --private-key-env AGENT_PRIVATE_KEY
+    python a2a_call.py send_message --target hermes.agents.80002.6022.eth --message "hello"
+    python a2a_call.py send_message --target <peer> --message "long job" --task --wait
+    python a2a_call.py get_task     --target <peer> --id <task-id> [--wait]
+    python a2a_call.py list_tasks   --target <peer> [--context-id <id>] [--status working]
+    python a2a_call.py cancel_task  --target <peer> --id <task-id>
+Run `python a2a_call.py <command> --help` for every option.
 """
 
 import argparse
@@ -62,6 +66,19 @@ PAYMENT_RESPONSE_HEADER = "PAYMENT-RESPONSE"
 SIGN_IN_WITH_X_HEADER = "SIGN-IN-WITH-X"
 A2A_VERSION_HEADER = "A2A-Version"
 A2A_VERSION = "1.0"
+
+# A2A v1.0 task states; a task in a final one never changes again.
+TASK_STATE_COMPLETED = "TASK_STATE_COMPLETED"
+TASK_STATE_FAILED = "TASK_STATE_FAILED"
+TASK_STATE_CANCELED = "TASK_STATE_CANCELED"
+FINAL_TASK_STATES = (TASK_STATE_COMPLETED, TASK_STATE_FAILED, TASK_STATE_CANCELED, "TASK_STATE_REJECTED")
+# A task in one of these waits on the caller, so polling cannot move it.
+INTERRUPTED_TASK_STATES = ("TASK_STATE_INPUT_REQUIRED", "TASK_STATE_AUTH_REQUIRED")
+TASK_STATES = ("submitted", "working", "completed", "failed", "canceled")
+
+# a2a-x402 metadata a paid task reports its settlement under.
+X402_PAYMENT_STATUS_KEY = "x402.payment.status"
+X402_PAYMENT_RECEIPTS_KEY = "x402.payment.receipts"
 
 MAX_DOCUMENT_BYTES = 1024 * 1024
 DEFAULT_CACHE = Path.home() / ".agentic" / "x402-challenges.json"
@@ -583,78 +600,15 @@ def store_cache(path, key, challenge):
 
 
 # --------------------------------------------------------------------------
-# the call
+# A2A answers
 # --------------------------------------------------------------------------
 
-def send_message(url, message, timeout, payment_header=None, context_id=None, sign_in_header=None):
-    turn = {
-        "messageId": str(uuid.uuid4()),
-        "role": "ROLE_USER",
-        "parts": [{"text": message}],
-    }
-    # A2A carries the thread pointer inside the message; params have no contextId,
-    # and a caller that omits it gets a fresh thread on every turn.
-    if context_id:
-        turn["contextId"] = context_id
-    body = {
-        "jsonrpc": "2.0",
-        "id": str(uuid.uuid4()),
-        "method": "SendMessage",
-        "params": {"message": turn},
-    }
-    # Without it a spec server must read the request as A2A 0.3.
-    headers = {"Content-Type": "application/json", A2A_VERSION_HEADER: A2A_VERSION}
-    if payment_header:
-        headers[PAYMENT_SIGNATURE_HEADER] = payment_header
-    if sign_in_header:
-        headers[SIGN_IN_WITH_X_HEADER] = sign_in_header
-    try:
-        # A redirect would carry PAYMENT-SIGNATURE or SIGN-IN-WITH-X to a host the card never named.
-        return requests.post(url, json=body, headers=headers, timeout=timeout, allow_redirects=False), None
-    except requests.RequestException as exc:
-        return None, f"request failed: {exc}"
+def parts_text(parts):
+    """The text of a parts list, or None if the shape is unusable.
 
-
-def reply_context_id(response):
-    """The thread id the peer assigned to this turn, or None.
-
-    Echo it on the next turn (`--context-id`) to continue the same conversation.
-    A peer that returns a new id every turn without honouring the one you sent
-    is not keeping a thread; report that instead of assuming memory exists.
+    A peer can return strings where objects belong; calling .get() on those
+    would raise and escape the JSON report this script promises.
     """
-    try:
-        value = response.json()["result"]["message"]["contextId"]
-    except (ValueError, KeyError, TypeError):
-        return None
-    return value if isinstance(value, str) else None
-
-
-def rpc_error(response):
-    """The JSON-RPC error a peer answered with on HTTP 200, as {code, message, reason}, or None."""
-    try:
-        error = response.json().get("error")
-    except (ValueError, AttributeError):
-        return None
-    if not isinstance(error, dict):
-        return None
-    reason = None
-    data = error.get("data")
-    if isinstance(data, list) and data and isinstance(data[0], dict):
-        reason = data[0].get("reason")
-    return {"code": error.get("code"), "message": error.get("message"), "reason": reason}
-
-
-def reply_text(response):
-    """The reply's text, or None if the peer's shape is unusable.
-
-    Parts may legally be absent, but a peer can also return strings where
-    objects belong; calling .get() on those would raise and escape the JSON
-    report this script promises.
-    """
-    try:
-        parts = response.json()["result"]["message"]["parts"]
-    except (ValueError, KeyError, TypeError):
-        return None
     if not isinstance(parts, list):
         return None
     collected = []
@@ -666,6 +620,395 @@ def reply_text(response):
             collected.append(text)
     return "".join(collected)
 
+
+def rpc_error(body):
+    """The JSON-RPC error a peer answered with on HTTP 200, as {code, message, reason}, or None."""
+    error = body.get("error") if isinstance(body, dict) else None
+    if not isinstance(error, dict):
+        return None
+    reason = None
+    data = error.get("data")
+    if isinstance(data, list) and data and isinstance(data[0], dict):
+        reason = data[0].get("reason")
+    return {"code": error.get("code"), "message": error.get("message"), "reason": reason}
+
+
+def task_summary(task):
+    """A flat, agent-readable view of an A2A Task, or None if the shape is unusable."""
+    if not isinstance(task, dict) or not isinstance(task.get("id"), str):
+        return None
+    status = task.get("status")
+    if not isinstance(status, dict) or not isinstance(status.get("state"), str):
+        return None
+    state = status["state"]
+    summary = {
+        "id": task["id"],
+        "contextId": task.get("contextId"),
+        "state": state,
+        "final": state in FINAL_TASK_STATES,
+        "updatedAt": status.get("timestamp"),
+    }
+    artifacts = task.get("artifacts")
+    if isinstance(artifacts, list) and artifacts:
+        # An artifact without parts carries no text; a malformed one makes the reply unreadable.
+        texts = [parts_text(a.get("parts") or []) if isinstance(a, dict) else None for a in artifacts]
+        if any(t is None for t in texts):
+            return None
+        summary["reply"] = "".join(texts)
+    message = status.get("message")
+    if isinstance(message, dict):
+        text = parts_text(message.get("parts"))
+        if text:
+            summary["error" if state == TASK_STATE_FAILED else "statusMessage"] = text
+        metadata = message.get("metadata")
+        if isinstance(metadata, dict) and X402_PAYMENT_STATUS_KEY in metadata:
+            summary["paymentStatus"] = metadata[X402_PAYMENT_STATUS_KEY]
+            receipts = metadata.get(X402_PAYMENT_RECEIPTS_KEY)
+            if isinstance(receipts, list) and receipts:
+                summary["settlement"] = receipts[-1]
+    return summary
+
+
+# --------------------------------------------------------------------------
+# the session: discover the peer once, then call it as often as needed
+# --------------------------------------------------------------------------
+
+class CallFailed(Exception):
+    """Ends the command with exit 2: the report names the stage."""
+
+    def __init__(self, stage, detail, **extra):
+        super().__init__(detail)
+        self.stage, self.detail, self.extra = stage, detail, extra
+
+
+class Session:
+    """One verified peer. `call` sends any A2A method through the 402 flow."""
+
+    def __init__(self, args, account):
+        self.args = args
+        self.account = account
+        self.report = {"command": args.command, "target": args.target}
+        self.origin = self.ens_domain = self.agent_address = self.a2a_url = None
+        # A proof that got an unbilled call through: the gate released its nonce, so it serves the next poll.
+        self.reusable_proof = None
+
+    def fail(self, stage, detail, **extra):
+        return CallFailed(stage, detail, **{**self.report, **extra})
+
+    def discover(self):
+        args = self.args
+        origin, ens_domain, agent_address, error = resolve_target(args.target, args.eth_rpc, args.timeout)
+        if error:
+            raise self.fail("resolve", error)
+        self.origin, self.ens_domain, self.agent_address = origin, ens_domain, agent_address
+        self.report["origin"] = origin
+        self.report["identity_anchored"] = agent_address is not None
+        if agent_address:
+            self.report["agent_address"] = agent_address
+
+        card_6022, error = fetch_json(origin + "/.well-known/6022", args.timeout)
+        if error:
+            raise self.fail("discovery", f"GET /.well-known/6022: {error}")
+        signer = None
+        if not args.skip_verify:
+            ok, detail, signer = verify_card_signature(card_6022, agent_address)
+            self.report["card_signer"] = signer
+            if not ok:
+                raise self.fail("verify", f"peer's /.well-known/6022 did not verify: {detail}")
+            self.report["card_verified"] = detail
+        self.report["payment_methods"] = card_6022.get("paymentMethods") or []
+
+        # The card is verified before its URL is read: that URL is where the call and
+        # its payment go, so an unverified card can redirect both to a third party.
+        agent_card, error = fetch_json(origin + "/.well-known/agent-card.json", args.timeout)
+        if error:
+            raise self.fail("discovery", f"GET /.well-known/agent-card.json: {error}")
+        if not args.skip_verify:
+            ok, detail, card_signer = verify_card_signature(agent_card, agent_address)
+            if not ok:
+                raise self.fail("verify", f"peer's agent card did not verify: {detail}")
+            if signer and card_signer and card_signer.lower() != signer.lower():
+                raise self.fail("verify",
+                                f"agent card is signed by {card_signer} but /.well-known/6022 by {signer}; "
+                                "the two documents do not belong to the same identity")
+        self.a2a_url = a2a_url_from_card(agent_card)
+        if not self.a2a_url:
+            raise self.fail("discovery", "agent card advertises no JSONRPC interface")
+        self.report["a2a_url"] = self.a2a_url
+
+    def post(self, body, payment_header=None, sign_in_header=None):
+        # Without A2A-Version a spec server must read the request as A2A 0.3.
+        headers = {"Content-Type": "application/json", A2A_VERSION_HEADER: A2A_VERSION}
+        if payment_header:
+            headers[PAYMENT_SIGNATURE_HEADER] = payment_header
+        if sign_in_header:
+            headers[SIGN_IN_WITH_X_HEADER] = sign_in_header
+        try:
+            # A redirect would carry PAYMENT-SIGNATURE or SIGN-IN-WITH-X to a host the card never named.
+            return requests.post(self.a2a_url, json=body, headers=headers,
+                                 timeout=self.args.timeout, allow_redirects=False)
+        except requests.RequestException as exc:
+            raise self.fail("call", f"request failed: {exc}")
+
+    def call(self, method, params, billable):
+        """Send one JSON-RPC call, signing in or paying on 402. Returns its `result`.
+
+        `billable` is false for task reads: the peer never settles them, so their
+        proof is released and reused for the next call.
+        """
+        args, account = self.args, self.account
+        body = {"jsonrpc": "2.0", "id": str(uuid.uuid4()), "method": method, "params": params}
+        cache_key = self.ens_domain or self.origin
+        cached = {} if args.no_cache else load_cache(args.cache_file).get(cache_key)
+
+        presigned_header = None
+        proof = None if billable else self.reusable_proof
+        if proof:
+            response = self.post(body, **proof)
+        else:
+            if cached and account:
+                presigned_header, option, sign_error = sign_challenge(account, cached)
+                self.report["presigned"] = sign_error is None
+                if option:
+                    self.note_payment(option, billable)
+            proof = {"payment_header": presigned_header} if presigned_header else {}
+            response = self.post(body, **proof)
+
+        if response.status_code == 402 and self.reusable_proof and proof is self.reusable_proof:
+            # The reused proof expired: start over from the challenge.
+            self.reusable_proof = None
+            proof = {}
+        if response.status_code == 402:
+            response, proof = self.answer_challenge(body, response, cached, presigned_header, billable)
+
+        if response.status_code != 200:
+            detail = f"peer returned HTTP {response.status_code}"
+            extra = {"settled": False}
+            if response.status_code == 402:
+                refused, _ = decode_challenge_header(response.headers.get(PAYMENT_REQUIRED_HEADER, ""))
+                reason = refused.get("error") if isinstance(refused, dict) else None
+                if reason:
+                    extra["payment_error"] = reason
+                    detail += f": {reason}"
+            raise self.fail("call", detail, body=response.text[:500], **extra)
+
+        try:
+            answer = response.json()
+        except ValueError:
+            raise self.fail("call", "200 with a body that is not JSON", body=response.text[:500])
+        # A JSON-RPC error is never settled, so it is reported before any receipt.
+        error = rpc_error(answer)
+        if error:
+            raise self.fail("call", f"peer answered JSON-RPC error {error['code']}: {error['message']}",
+                            rpc_error=error, settled=False)
+        if not billable and proof:
+            self.reusable_proof = proof
+        settlement = response.headers.get(PAYMENT_RESPONSE_HEADER)
+        if settlement:
+            decoded, _ = decode_challenge_header(settlement)
+            self.report["settlement"] = decoded
+        result = answer.get("result") if isinstance(answer, dict) else None
+        if not isinstance(result, dict):
+            raise self.fail("call", "200 with no usable A2A result", body=response.text[:500])
+        return result
+
+    def answer_challenge(self, body, response, cached, presigned_header, billable):
+        """Sign in, then pay if still refused. Returns (response, proof that was sent)."""
+        args, account = self.args, self.account
+        if not account:
+            raise self.fail("payment", "peer requires a wallet (402) but no wallet key was provided; "
+                                       "pass --private-key-env or --wallet-file")
+        offer, error = decode_challenge_header(response.headers.get(PAYMENT_REQUIRED_HEADER, ""))
+        if error:
+            raise self.fail("payment", error)
+
+        proof = {}
+        # Signing in moves no funds and binds the endpoint's origin. Unanchored, that endpoint comes
+        # from a card an impostor could write, so it must at least be on the origin the caller named.
+        if self.agent_address is None and not args.trust_origin and url_origin(self.a2a_url) != url_origin(self.origin):
+            sign_in_header, chain = None, None
+            skipped = "the unanchored card points the A2A endpoint off the called origin; pass --trust-origin"
+        else:
+            sign_in_header, chain, skipped = sign_in(account, offer, self.a2a_url)
+        if sign_in_header:
+            proof = {"sign_in_header": sign_in_header}
+            response = self.post(body, **proof)
+            if response.status_code == 402:
+                refused, _ = decode_challenge_header(response.headers.get(PAYMENT_REQUIRED_HEADER, ""))
+                self.report["sign_in_refused"] = (refused or {}).get("error") or "no free price covers this wallet"
+            elif response.status_code == 200:
+                self.report["signed_in"] = {"address": account.address, "chainId": chain}
+                self.report.pop("sign_in_refused", None)
+        else:
+            self.report["sign_in_skipped"] = skipped
+        if response.status_code != 402:
+            return response, proof
+
+        # Paying is the point of no return, so it is the one step that insists on
+        # a chain anchor: without it the signatures prove only that the documents
+        # are self-consistent, which an impostor's are too.
+        if self.agent_address is None and not args.trust_origin:
+            raise self.fail("payment", "refusing to pay a peer whose identity is not anchored on-chain — "
+                                       "call it by its ENS name so addr() can be resolved, or pass "
+                                       "--trust-origin to accept the risk deliberately")
+        challenge, error = decode_challenge_header(response.headers.get(PAYMENT_REQUIRED_HEADER, ""))
+        if error:
+            raise self.fail("payment", error)
+        # Re-signing the same challenge changes only nonce and expiry, so it is
+        # refused the same way; retrying only hides the cause.
+        if presigned_header and payment_terms(challenge) == payment_terms(cached):
+            raise self.fail("payment", "the pre-signed payment was rejected and the peer returned the same "
+                                       "challenge — retrying would fail identically. Check that a proxy is not "
+                                       "stripping PAYMENT-SIGNATURE, and that the wallet holds the challenge's asset.",
+                            challenge=challenge)
+        if not args.no_cache:
+            store_cache(args.cache_file, self.ens_domain or self.origin, payment_terms(challenge))
+
+        payment_header, option, error = sign_challenge(account, challenge)
+        if error:
+            raise self.fail("payment", error, challenge=challenge)
+        self.note_payment(option, billable)
+        proof = {"payment_header": payment_header}
+        return self.post(body, **proof), proof
+
+    def note_payment(self, option, billable):
+        # A task read only proves the wallet: the peer releases its signature unsettled.
+        self.report["payment" if billable else "read_payment"] = {
+            "network": option["network"],
+            "asset": option["asset"],
+            "payTo": option["payTo"],
+            "amount": option.get("amount", "0"),
+            "assetTransferMethod": extra_string(option, "assetTransferMethod"),
+            "payer": self.account.address,
+        }
+
+
+# --------------------------------------------------------------------------
+# commands
+# --------------------------------------------------------------------------
+
+def read_task(session, result, expected_id=None):
+    summary = task_summary(result)
+    if summary is None:
+        raise session.fail("call", "200 with an unreadable A2A task", result=result)
+    if expected_id and summary["id"] != expected_id:
+        raise session.fail("call", f"asked for task {expected_id} but the peer answered task {summary['id']}")
+    return summary
+
+
+def wait_for(session, task):
+    """Poll GetTask until the task is final. Exit 0 only for a completed task."""
+    args = session.args
+    deadline = time.monotonic() + args.wait_timeout
+    polls = 0
+    while not task["final"] and task["state"] not in INTERRUPTED_TASK_STATES:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise session.fail("wait", f"task still {task['state']} after {args.wait_timeout:g}s; "
+                                       "poll again with get_task --wait", task=task, polls=polls)
+        # The last poll lands on the deadline rather than one interval short of it.
+        time.sleep(min(args.poll_interval, remaining))
+        task = read_task(session, session.call("GetTask", {"id": task["id"]}, billable=False), task["id"])
+        polls += 1
+    session.report["polls"] = polls
+    if task["state"] != TASK_STATE_COMPLETED:
+        raise session.fail("task", f"task ended {task['state']}", task=task)
+    return task
+
+
+def run_send_message(session):
+    args = session.args
+    turn = {"messageId": args.message_id or str(uuid.uuid4()), "role": "ROLE_USER",
+            "parts": [{"text": args.message}]}
+    # A2A carries the thread pointer inside the message; params have no contextId.
+    if args.context_id:
+        turn["contextId"] = args.context_id
+    params = {"message": turn}
+    if args.task:
+        params["configuration"] = {"returnImmediately": True}
+    session.report["messageId"] = turn["messageId"]
+    result = session.call("SendMessage", params, billable=True)
+
+    if args.task:
+        if "task" not in result:
+            raise session.fail("call", "asked for a task but the peer answered a message; "
+                                       "it may not support returnImmediately", result=result)
+        task = read_task(session, result["task"])
+        if "payment" in session.report:
+            session.report["payment"]["settles"] = ("when the task completes, if this call created it; never if it "
+                                                    "fails or is canceled, nor for a resubmission")
+        if args.wait:
+            task = wait_for(session, task)
+        session.report["task"] = task
+        returned_context = task.get("contextId")
+    else:
+        message = result.get("message")
+        text = parts_text(message.get("parts")) if isinstance(message, dict) else None
+        if text is None:
+            raise session.fail("call", "200 with an unreadable A2A message", result=result)
+        session.report["reply"] = text
+        returned_context = message.get("contextId")
+
+    if isinstance(returned_context, str) and returned_context:
+        session.report["contextId"] = returned_context
+        # A peer that ignores the id you sent is not keeping the thread.
+        if args.context_id and returned_context != args.context_id:
+            session.report["contextId_not_honoured"] = True
+
+
+def run_get_task(session):
+    task = read_task(session, session.call("GetTask", {"id": session.args.id}, billable=False), session.args.id)
+    if session.args.wait:
+        task = wait_for(session, task)
+    session.report["task"] = task
+
+
+def run_cancel_task(session):
+    task = read_task(session, session.call("CancelTask", {"id": session.args.id}, billable=False), session.args.id)
+    session.report["task"] = task
+    if not task["final"]:
+        session.report["note"] = "cancel requested; the task may still complete, check it with get_task --wait"
+
+
+def run_list_tasks(session):
+    args = session.args
+    params = {}
+    if args.context_id:
+        params["contextId"] = args.context_id
+    if args.status:
+        params["status"] = "TASK_STATE_" + args.status.upper()
+    if args.updated_after:
+        params["statusTimestampAfter"] = args.updated_after
+    if args.page_size:
+        params["pageSize"] = args.page_size
+    if args.page_token:
+        params["pageToken"] = args.page_token
+    if args.include_replies:
+        params["includeArtifacts"] = True
+    result = session.call("ListTasks", params, billable=False)
+    tasks = result.get("tasks")
+    if not isinstance(tasks, list):
+        raise session.fail("call", "200 with an unreadable ListTasks result", result=result)
+    summaries = [task_summary(t) for t in tasks]
+    session.report["tasks"] = [t for t in summaries if t is not None]
+    if None in summaries:
+        session.report["skipped"] = summaries.count(None)
+    session.report["totalSize"] = result.get("totalSize")
+    if result.get("nextPageToken"):
+        session.report["nextPageToken"] = result["nextPageToken"]
+
+
+COMMANDS = {
+    "send_message": run_send_message,
+    "get_task": run_get_task,
+    "list_tasks": run_list_tasks,
+    "cancel_task": run_cancel_task,
+}
+
+
+# --------------------------------------------------------------------------
+# entry point
+# --------------------------------------------------------------------------
 
 def load_account(args):
     """Returns (account, error). None account is fine until a 402 arrives."""
@@ -699,200 +1042,92 @@ class _Parser(argparse.ArgumentParser):
         raise SystemExit(1)
 
 
-def main():
-    parser = _Parser(description="Call a 6022 agent over A2A, paying x402 as the caller.")
-    parser.add_argument("--target", required=True, help="ENS domain or origin URL of the agent to call")
-    parser.add_argument("--message", required=True, help="Text of the turn to send")
-    parser.add_argument("--context-id",
-                        help="Thread id returned by a previous turn's reply; pass it to continue that conversation")
-    parser.add_argument("--private-key-env", help="Env var holding the payer's private key")
-    parser.add_argument("--wallet-file", help="Wallet JSON holding the payer's private key")
-    parser.add_argument("--eth-rpc", default="https://ethereum-rpc.publicnode.com",
+def positive_int(value):
+    number = int(value)
+    if number <= 0:
+        raise argparse.ArgumentTypeError("must be greater than 0")
+    return number
+
+
+def positive_float(value):
+    number = float(value)
+    if number <= 0:
+        raise argparse.ArgumentTypeError("must be greater than 0")
+    return number
+
+
+def build_parser():
+    common = _Parser(add_help=False)
+    common.add_argument("--target", required=True, help="ENS domain or origin URL of the agent to call")
+    common.add_argument("--private-key-env", help="Env var holding your wallet's private key")
+    common.add_argument("--wallet-file", help="Wallet JSON holding your wallet's private key")
+    common.add_argument("--eth-rpc", default="https://ethereum-rpc.publicnode.com",
                         help="Ethereum RPC used for CCIP-Read ENS resolution")
-    parser.add_argument("--cache-file", default=str(DEFAULT_CACHE), help="Challenge cache path")
-    parser.add_argument("--no-cache", action="store_true", help="Do not read or write the challenge cache")
-    parser.add_argument("--skip-verify", action="store_true",
+    common.add_argument("--cache-file", default=str(DEFAULT_CACHE), help="Challenge cache path")
+    common.add_argument("--no-cache", action="store_true", help="Do not read or write the challenge cache")
+    common.add_argument("--skip-verify", action="store_true",
                         help="Do not verify the peer's card signatures (you are then trusting the origin)")
-    parser.add_argument("--trust-origin", action="store_true",
+    common.add_argument("--trust-origin", action="store_true",
                         help="Allow paying a peer whose identity could not be anchored on-chain "
                              "(a URL target, or a name with no addr() record)")
-    parser.add_argument("--timeout", type=float, default=60.0, help="Per-request timeout in seconds")
-    args = parser.parse_args()
+    common.add_argument("--timeout", type=positive_float, default=60.0, help="Per-request timeout in seconds")
+
+    waiting = _Parser(add_help=False)
+    waiting.add_argument("--wait", action="store_true",
+                         help="Poll GetTask until the task is final or waits on you; exit 0 only if it completed")
+    waiting.add_argument("--poll-interval", type=positive_float, default=5.0, help="Seconds between polls")
+    waiting.add_argument("--wait-timeout", type=positive_float, default=600.0,
+                         help="Give up waiting after this many seconds (the task keeps running)")
+
+    parser = _Parser(description="Call a 6022 agent over A2A, signing in or paying x402 as the caller.")
+    commands = parser.add_subparsers(dest="command", required=True, metavar="command",
+                                     parser_class=_Parser)
+
+    send = commands.add_parser("send_message", parents=[common, waiting],
+                               help="Send a message; answer now, or as a task with --task")
+    send.add_argument("--message", required=True, help="Text to send")
+    send.add_argument("--context-id", help="contextId of an earlier reply or task, to continue that conversation")
+    send.add_argument("--message-id",
+                      help="With --task, resend the same messageId and message to retry safely: "
+                           "the same task comes back, no second charge")
+    send.add_argument("--task", action="store_true",
+                      help="Ask for a task (returnImmediately) instead of waiting for the answer")
+
+    get = commands.add_parser("get_task", parents=[common, waiting], help="Read one of your tasks")
+    get.add_argument("--id", required=True, help="Task id")
+
+    listing = commands.add_parser("list_tasks", parents=[common], help="List your tasks, newest update first")
+    listing.add_argument("--context-id", help="Only tasks of this conversation")
+    listing.add_argument("--status", choices=TASK_STATES, help="Only tasks in this state")
+    listing.add_argument("--updated-after", help="Only tasks updated at or after this time, like 2026-12-06T10:00:00Z")
+    listing.add_argument("--page-size", type=positive_int, help="Tasks per page: 50 by default, at most 100")
+    listing.add_argument("--page-token", help="nextPageToken of the previous page")
+    listing.add_argument("--include-replies", action="store_true", help="Include each completed task's reply")
+
+    cancel = commands.add_parser("cancel_task", parents=[common], help="Ask the agent to stop one of your tasks")
+    cancel.add_argument("--id", required=True, help="Task id")
+    return parser
+
+
+def main():
+    args = build_parser().parse_args()
+    if getattr(args, "wait", False) and args.command == "send_message" and not args.task:
+        sys.stderr.write("--wait needs --task: a plain message already waits for the answer\n")
+        return 1
 
     account, key_error = load_account(args)
     if key_error:
         sys.stderr.write(key_error + "\n")
         return 1
 
-    report = {"target": args.target}
-
-    # 1. resolve --------------------------------------------------------
-    origin, ens_domain, agent_address, error = resolve_target(args.target, args.eth_rpc, args.timeout)
-    if error:
-        return fail("resolve", error)
-    report["origin"] = origin
-    report["identity_anchored"] = agent_address is not None
-    if agent_address:
-        report["agent_address"] = agent_address
-
-    # 2. fetch + verify the 6022 card -----------------------------------
-    card_6022, error = fetch_json(origin + "/.well-known/6022", args.timeout)
-    if error:
-        return fail("discovery", f"GET /.well-known/6022: {error}", origin=origin)
-    if not args.skip_verify:
-        ok, detail, signer = verify_card_signature(card_6022, agent_address)
-        report["card_signer"] = signer
-        if not ok:
-            return fail("verify", f"peer's /.well-known/6022 did not verify: {detail}", origin=origin)
-        report["card_verified"] = detail
-    report["payment_methods"] = card_6022.get("paymentMethods") or []
-
-    # 3. find the A2A endpoint ------------------------------------------
-    # The card is verified before its URL is read: that URL is where the turn and
-    # its payment go, so an unverified card can redirect both to a third party.
-    agent_card, error = fetch_json(origin + "/.well-known/agent-card.json", args.timeout)
-    if error:
-        return fail("discovery", f"GET /.well-known/agent-card.json: {error}", origin=origin)
-    if not args.skip_verify:
-        ok, detail, card_signer = verify_card_signature(agent_card, agent_address)
-        if not ok:
-            return fail("verify", f"peer's agent card did not verify: {detail}", origin=origin)
-        if signer and card_signer and card_signer.lower() != signer.lower():
-            return fail("verify",
-                        f"agent card is signed by {card_signer} but /.well-known/6022 by {signer}; "
-                        "the two documents do not belong to the same identity",
-                        origin=origin)
-    a2a_url = a2a_url_from_card(agent_card)
-    if not a2a_url:
-        return fail("discovery", "agent card advertises no JSONRPC interface", origin=origin)
-    report["a2a_url"] = a2a_url
-
-    cache_key = ens_domain or origin
-    cached = {} if args.no_cache else load_cache(args.cache_file).get(cache_key)
-
-    # 4. send, pre-signing from cache when we have terms already ---------
-    presigned_header = None
-    if cached and account:
-        presigned_header, _, sign_error = sign_challenge(account, cached)
-        report["presigned"] = sign_error is None
-    response, error = send_message(a2a_url, args.message, args.timeout, presigned_header,
-                                   context_id=args.context_id)
-    if error:
-        return fail("call", error, a2a_url=a2a_url)
-
-    # 5. handle the challenge -------------------------------------------
-    if response.status_code == 402:
-        if not account:
-            return fail("payment",
-                        "peer requires a wallet (402) but no wallet key was provided; "
-                        "pass --private-key-env or --wallet-file",
-                        a2a_url=a2a_url)
-
-        offer, error = decode_challenge_header(response.headers.get(PAYMENT_REQUIRED_HEADER, ""))
-        if error:
-            return fail("payment", error, **report)
-
-        # Signing in moves no funds and binds the endpoint's origin. Unanchored, that endpoint comes
-        # from a card an impostor could write, so it must at least be on the origin the caller named.
-        if agent_address is None and not args.trust_origin and url_origin(a2a_url) != url_origin(origin):
-            sign_in_header, chain = None, None
-            skipped = "the unanchored card points the A2A endpoint off the called origin; pass --trust-origin"
-        else:
-            sign_in_header, chain, skipped = sign_in(account, offer, a2a_url)
-        if sign_in_header:
-            response, error = send_message(a2a_url, args.message, args.timeout, context_id=args.context_id,
-                                           sign_in_header=sign_in_header)
-            if error:
-                return fail("sign_in", error, **report)
-            if response.status_code == 402:
-                refused, _ = decode_challenge_header(response.headers.get(PAYMENT_REQUIRED_HEADER, ""))
-                report["sign_in_refused"] = (refused or {}).get("error") or "no free price covers this wallet"
-            elif response.status_code == 200:
-                report["signed_in"] = {"address": account.address, "chainId": chain}
-        else:
-            report["sign_in_skipped"] = skipped
-
-    if response.status_code == 402:
-        # Paying is the point of no return, so it is the one step that insists on
-        # a chain anchor: without it the signatures prove only that the documents
-        # are self-consistent, which an impostor's are too.
-        if agent_address is None and not args.trust_origin:
-            return fail("payment",
-                        "refusing to pay a peer whose identity is not anchored on-chain — "
-                        "call it by its ENS name so addr() can be resolved, or pass "
-                        "--trust-origin to accept the risk deliberately",
-                        **report)
-
-        challenge, error = decode_challenge_header(response.headers.get(PAYMENT_REQUIRED_HEADER, ""))
-        if error:
-            return fail("payment", error, **report)
-
-        # Re-signing the same challenge changes only nonce and expiry, so it is
-        # refused the same way; retrying only hides the cause.
-        if presigned_header and payment_terms(challenge) == payment_terms(cached):
-            return fail("payment",
-                        "the pre-signed payment was rejected and the peer returned the same "
-                        "challenge — retrying would fail identically. Check that a proxy is not "
-                        "stripping PAYMENT-SIGNATURE, and that the wallet holds the challenge's asset.",
-                        challenge=challenge, **report)
-
-        if not args.no_cache:
-            store_cache(args.cache_file, cache_key, payment_terms(challenge))
-
-        payment_header, option, error = sign_challenge(account, challenge)
-        if error:
-            return fail("payment", error, challenge=challenge, **report)
-        report["paid"] = {
-            "network": option["network"],
-            "asset": option["asset"],
-            "payTo": option["payTo"],
-            "amount": option.get("amount", "0"),
-            "assetTransferMethod": extra_string(option, "assetTransferMethod"),
-            "payer": account.address,
-        }
-
-        response, error = send_message(a2a_url, args.message, args.timeout, payment_header,
-                                       context_id=args.context_id)
-        if error:
-            return fail("retry", error, **report)
-
-    # 6. report ----------------------------------------------------------
-    # Only a served 200 is settled; every other outcome leaves the payer uncharged.
-    if response.status_code != 200:
-        report["settled"] = False
-        detail = f"peer returned HTTP {response.status_code}"
-        if response.status_code == 402:
-            refused, _ = decode_challenge_header(response.headers.get(PAYMENT_REQUIRED_HEADER, ""))
-            reason = refused.get("error") if isinstance(refused, dict) else None
-            if reason:
-                report["payment_error"] = reason
-                detail += f": {reason}"
-        return fail("call", detail, body=response.text[:500], **report)
-
-    # A JSON-RPC error is never settled, so it is reported before any receipt.
-    error = rpc_error(response)
-    if error:
-        report["settled"] = False
-        return fail("call", f"peer answered JSON-RPC error {error['code']}: {error['message']}",
-                    rpc_error=error, **report)
-
-    settlement = response.headers.get(PAYMENT_RESPONSE_HEADER)
-    if settlement:
-        decoded, _ = decode_challenge_header(settlement)
-        report["settlement"] = decoded
-
-    text = reply_text(response)
-    if text is None:
-        return fail("call", "200 with an unreadable A2A result", body=response.text[:500], **report)
-
-    report["ok"] = True
-    report["reply"] = text
-    returned_context = reply_context_id(response)
-    if returned_context:
-        report["contextId"] = returned_context
-        if args.context_id and returned_context != args.context_id:
-            report["contextId_not_honoured"] = True
-    print(json.dumps(report, indent=2))
+    session = Session(args, account)
+    try:
+        session.discover()
+        COMMANDS[args.command](session)
+    except CallFailed as failed:
+        return fail(failed.stage, failed.detail, **failed.extra)
+    session.report["ok"] = True
+    print(json.dumps(session.report, indent=2))
     return 0
 
 
