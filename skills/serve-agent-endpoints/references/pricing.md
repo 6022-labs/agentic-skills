@@ -167,7 +167,7 @@ curl -si -X POST https://agent.example.com/api/a2a \
   | head -20
 
 # then complete the round-trip with a funded wallet (an ENS target anchors the payee)
-python ../call-agent-a2a/scripts/a2a_call.py --target hermes.agents.80002.6022.eth \
+python ../call-agent-a2a/scripts/a2a_call.py send_message --target hermes.agents.80002.6022.eth \
        --message "hi" --private-key-env AGENT_PRIVATE_KEY
 ```
 
